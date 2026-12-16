@@ -138,6 +138,10 @@ def _collect(layout: Layout, student: Student) -> tuple[list[dict], list[dict], 
         state["rewritten_frames"] = len(
             {r["frame_id"] for r in read(task / "retries.jsonl")}
         )
+        usage_path = layout.run / "artifacts/usage" / f"{name}.json"
+        state["codex_usage"] = (
+            json.loads(usage_path.read_text()) if usage_path.exists() else None
+        )
         times.append(state)
         clips.append(clip)
         meta.update(status="accepted", annotation=state)

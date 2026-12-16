@@ -38,6 +38,8 @@ uv run scripts/export_dataset.py "$RUN_ID" --audit "$CLIP"
 
 中断恢复沿用原 RUN_ID，重新运行 prepare_annotation 和不带选项的 validate_labels。后者按 attempts.jsonl 重建 labels.jsonl、retries.jsonl 和 progress.json。只继续 pending 段。对 complete 段检查 summary/samples 中的图像、原文、专家动作和时序，将抽查记录写入 summary/review.md 后导出。已归档运行使用新 ID 复现，不覆盖原件。
 
+若本地有对应子代理的已结束会话日志，主代理在发布前按子代理和任务的实际对应关系运行 `uv run scripts/record_usage.py "$RUN_ID" "$CLIP" "$SESSION_JSONL"`。只保存最后一条累计输入、缓存命中、输出和总量，不复制会话内容。没有可用统计时省略此步。
+
 ## 发布与训练接口
 
 ```bash

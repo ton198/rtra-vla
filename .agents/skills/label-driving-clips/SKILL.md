@@ -89,5 +89,8 @@ Independently recheck saved IDs, actions and images via
 generated sample images and text in chronological order for ordinary motion,
 control changes and rewrites where available. Check for unsupported future
 claims and consistency with earlier evidence and controls. Record observations
-in the run's review. Semantic review is qualitative. After all tasks are
+in the run's review. Semantic review is qualitative. If local teacher counters are available, match each completed
+subagent to its session and record cumulative usage before export with
+`uv run scripts/record_usage.py RUN_ID CLIP_ID SESSION_JSONL`.
+After all tasks are
 terminal, run the export command without --audit and verify both SHA256SUMS.

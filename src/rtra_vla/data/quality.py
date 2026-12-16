@@ -6,6 +6,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from .tokenization import BUDGET
+from .usage import aggregate
 
 
 def metrics(clips: list[dict], tasks: list[dict]) -> dict:
@@ -38,7 +39,7 @@ def metrics(clips: list[dict], tasks: list[dict]) -> dict:
         "teacher_seconds": sum(
             (b - a).total_seconds() for a, b in zip(starts, ends, strict=True)
         ),
-        "codex_usage": None,
+        "codex_usage": aggregate(tasks),
         "indices": Counter(f["expert_action_index"] for f in frames),
         "controls": {
             name: Counter(f["action"][i] for f in frames)
@@ -104,7 +105,7 @@ def report(summary: Path, stats: dict) -> str:
     rows.extend(
         [
             "",
-            f"各段标注累计 {total['teacher_seconds']:.1f} 秒。合计墙钟时间从首段开始到末段结束，包含检查和调度间隔。Codex 用量未知。",
+            f"各段标注累计 {total['teacher_seconds']:.1f} 秒。合计墙钟时间从首段开始到末段结束，包含检查和调度间隔。",
             "",
             "首轮指首次正式提交，预检不计入。返工率按至少重写一次的帧计算。重复率按段内相邻文本完全相同的对数除以段内相邻对总数计算。动作索引、三个控制维度的计数及逐段统计见 [metrics.json](metrics.json)。",
             "",
@@ -115,6 +116,26 @@ def report(summary: Path, stats: dict) -> str:
         ]
     )
     rows.extend(_rejection_rows(stats["rejected"]))
+    rows.extend(
+        [
+            "",
+            "## Codex Teacher 用量",
+            "",
+            "只计已交付片段的独立标注子代理，取各会话最终累计计数。输入包含缓存命中和重复上下文。不含主代理开发与审阅，不能用总 token 数直接推算费用。",
+            "",
+            "|片段|输入|其中缓存命中|输出|总 token|",
+            "|---|---:|---:|---:|---:|",
+        ]
+    )
+    for name, m in [*stats["clips"].items(), ("合计", total)]:
+        usage = m["codex_usage"]
+        if usage:
+            rows.append(
+                f"|{name}|{usage['input_tokens']:,}|{usage['cached_input_tokens']:,}|{usage['output_tokens']:,}|{usage['total_tokens']:,}|"
+            )
+        else:
+            rows.append(f"|{name}|未知|未知|未知|未知|")
+    rows.extend(["", "## 已交付片段的边界排除", ""])
     for name, m in stats["clips"].items():
         rows.append(
             f"- {name} 排除 "
