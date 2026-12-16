@@ -1,0 +1,4 @@
+# Mini sampling and annotation settings. Source and tokenizer pins live with their readers.
+sample_hz = 10
+batch_size = 16
+max_rewrites = 3
