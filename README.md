@@ -1,0 +1,74 @@
+# RTRA-VLA 数据管线
+
+从固定版本的 Bench2Drive Mini 获取原始记录，配对专家动作，交由独立 Codex 子代理标注，再导出完整片段。当前模块只做离线数据生产和质量检查。训练、动作归一化、历史窗口与闭环控制由后续模块负责。
+
+## 本地运行
+
+使用 Linux、Git、curl、uv、sha256sum，在仓库根目录运行。默认持久化目录为 `~/rtra-vla-artifacts`，可用 `RTRA_HOME` 指向其他工作树外目录。只需 CPU。首次运行下载约 2.81 GB 的压缩包与一个 tokenizer 文件。正式运行前确认使用已提交的代码。
+
+```bash
+export RTRA_HOME="${RTRA_HOME:-$HOME/rtra-vla-artifacts}"
+uv sync --locked
+uv run --locked python -c 'import rtra_vla; print(rtra_vla.__file__)'
+uv run --locked scripts/download_mini.py
+RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)"
+RUN="$RTRA_HOME/runs/001-data-pipeline/$RUN_ID"
+uv run --locked scripts/prepare_data.py "$RUN_ID"
+uv run --locked scripts/prepare_annotation.py "$RUN_ID"
+```
+
+下载会校验已有文件，对未完成的 `.part` 续传。遇到哈希错误时保留原件，先将损坏文件移出下载目录再重跑。准备阶段逐段独立验证，运行 ID 同时作为数据版本，禁止重用。检查 `$RTRA_HOME/processed/bench2drive/$RUN_ID/` 下的 `manifest.jsonl`、`prepared.jsonl` 和 `rejected.jsonl`。时长按配对帧数除以配置采样率估算。保留包括停车附近小负值在内的原始有限车速。
+
+## 标注与恢复
+
+在本地 Codex 会话中使用 [label-driving-clips](.agents/skills/label-driving-clips/SKILL.md)，给主代理上一步的运行 ID。每个合格片段由一个独立视觉子代理完成，首段 HardBreakRoute 通过后其余最多三段并行。Python 只管理任务和计数。每个子代理按顺序看完整联系表、控制表，再逐批复看和标注。需要时从 task.json 的 images 根目录加载原图。教师用当前动作确定需要解释的决策，证据截至当前观测，不能将后来出现的对象写入早期判断。
+
+```bash
+CLIP=HardBreakRoute_Town01_Route30_Weather3
+TASK="$RUN/artifacts/annotation/$CLIP"
+uv run scripts/validate_labels.py "$TASK"
+# 教师在自己的任务目录准备本批 response.json
+uv run scripts/validate_labels.py "$TASK" --preview < "$TASK/response.json"
+uv run scripts/validate_labels.py "$TASK" --submit < "$TASK/response.json"
+# 完整片段通过后由主代理独立验收
+uv run scripts/export_dataset.py "$RUN_ID" --audit "$CLIP"
+```
+
+响应对象只有 `labels`，数组元素只有字符串字段 `frame_id`、`decision`。保留原始五位帧号。以校验器返回的 requested 为准，最多 16 帧。预检不消耗尝试次数。正式提交后，成功项锁定，失败项最多再写三次。损坏响应或重复、越界主键无法可靠配对，整批未锁定项记一次失败。禁止截断、补词或跳过未完成帧。尝试耗尽则隔离该段。
+
+中断恢复沿用原 RUN_ID，重新运行 prepare_annotation 和不带选项的 validate_labels。后者按 attempts.jsonl 重建 labels.jsonl、retries.jsonl 和 progress.json。只继续 pending 段。对 complete 段检查 summary/samples 中的图像、原文、专家动作和时序，将抽查记录写入 summary/review.md 后导出。已归档运行使用新 ID 复现，不覆盖原件。
+
+## 发布与训练接口
+
+```bash
+uv run --locked scripts/export_dataset.py "$RUN_ID"
+DATA="$RTRA_HOME/datasets/bench2drive/$RUN_ID"
+(cd "$DATA" && sha256sum --quiet -c SHA256SUMS)
+(cd "$RUN/summary" && sha256sum --quiet -c SHA256SUMS)
+```
+
+所有任务进入终态才可导出。只要有隔离段，运行状态就会标为 partial 或 failed。manifest.jsonl 列出十段的来源、排除、诊断和 tokenizer 信息。rejected.jsonl 记录隔离原因。accepted.jsonl 每行一个完整片段，rgb_front 相对于 DATA，发布目录含原始 JPEG。summary/report.md 包含图文抽查，metrics.json 保留分布与分母。Codex 用量不可得时为 null。
+
+```python
+from pathlib import Path
+from rtra_vla.data.export import training_arrays
+from rtra_vla.data.storage import read
+
+dataset = Path("path/to/dataset")
+for clip in read(dataset / "accepted.jsonl"):
+    arrays = training_arrays(clip)
+    first_image = dataset / arrays["rgb_front"][0]
+```
+
+CPU 数组按 T 帧排列。图像路径和车速分别为 [T] 字符串及 float32，专家索引为 [T] int64，决策 ID 为 [T, 10] int64，原始 [steer, throttle, brake] 为 [T, 3] float32。使用已保存的 ID。训练时每帧依次写入图像和速度、十个决策 token、一个专家动作嵌入。当前动作和索引都不能作为当前观测。以同帧 expert_assessment 的 arr_0[-1] 为准。固定 [TCP 表](https://github.com/Thinklab-SJTU/Bench2DriveZoo/blob/8a08b07883f10b7d83f6bf5dd475bda91a91c50a/tools/gen_tcp_data.py#L67-L110) 中 30 到 38 带倒挡标志，三维接口无法无损表示，整段隔离。
+
+## 验证
+
+```bash
+uv run ruff check src scripts tests
+uv run ruff format --check src scripts tests
+uv run pytest -q
+RTRA_REAL_TOKENIZER=1 uv run pytest -q
+```
+
+默认测试使用内存词表和小型本地归档。最后一行还验证固定 Qwen3-VL-2B-Instruct tokenizer 与 PRD 示例的逐 ID 一致性。

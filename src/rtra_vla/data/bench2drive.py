@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .actions import TCP_COMMIT, decode
+from .actions import TCP_COMMIT, ReverseAction, decode
 from .schema import Clip, Frame, Layout, Settings
 from .sources import BASE, RAW, REVISION, inventory, sha256, verify
 from .storage import lines
@@ -86,9 +86,7 @@ def _align(streams: dict[str, dict[int, bytes]]) -> tuple[list[int], list[dict]]
     return sorted(images), excluded
 
 
-def _parse(
-    number: int, streams: dict[str, dict[int, bytes]], clip: str
-) -> tuple[Frame, list]:
+def _inputs(number: int, streams: dict[str, dict[int, bytes]]) -> tuple[dict, float]:
     """Validate JPEG, top-level speed and scalar expert index before integer conversion."""
     with Image.open(
         io.BytesIO(streams["camera/rgb_front"][number]), formats=["JPEG"]
@@ -109,6 +107,15 @@ def _parse(
         if values.ndim != 1:
             raise ValueError(f"Invalid expert array {values.shape}")
         index = values[-1].item()
+    return anno, index
+
+
+def _parse(
+    number: int, streams: dict[str, dict[int, bytes]], clip: str
+) -> tuple[Frame, list]:
+    """Build supervision only when the action fits the three-control interface."""
+    anno, index = _inputs(number, streams)
+    speed = anno["speed"]
     action = decode(index)
     fid = f"{number:05d}"
     frame = Frame(
@@ -180,7 +187,11 @@ def prepare(layout: Layout, config: Settings) -> list[dict]:
             verify(path, entry["sha256"], entry["size"])
             result, details = prepare_clip(path, output / "images", clip)
         except _ERRORS as error:
-            row.update(status="rejected", reason=f"{type(error).__name__}: {error}")
+            row.update(
+                status="rejected",
+                failure_kind=type(error.__cause__ or error).__name__,
+                reason=f"{type(error).__name__}: {error}",
+            )
             failures.append(row)
         else:
             frames = result.frames
@@ -200,3 +211,42 @@ def prepare(layout: Layout, config: Settings) -> list[dict]:
     lines(output / "rejected.jsonl", failures)
     lines(output / "manifest.jsonl", manifest)
     return manifest
+
+
+def inspect_rejection(path: Path, clip: str, sample_hz: int) -> dict:
+    """Rescan an isolated archive for all offending frames without publishing partial clips."""
+    streams = _streams(path, clip)
+    numbers, excluded = _align(streams)
+    speeds = []
+    indices = Counter()
+    problems = []
+    for n in numbers:
+        fid = f"{n:05d}"
+        try:
+            anno, index = _inputs(n, streams)
+            speeds.append(anno["speed"])
+            decode(index)
+        except ReverseAction as error:
+            problems.append(
+                {
+                    "frame_id": fid,
+                    "reason": str(error),
+                    "expert_action_index": int(index),
+                    "speed_mps": anno["speed"],
+                    "anno_reverse": anno.get("reverse"),
+                }
+            )
+        except _ERRORS as error:
+            problems.append(
+                {"frame_id": fid, "reason": f"{type(error).__name__}: {error}"}
+            )
+            continue
+        indices[int(index)] += 1
+    return {
+        "paired_frames": len(numbers),
+        "excluded": excluded,
+        "paired_duration_s": len(numbers) / sample_hz,
+        "speed_range_mps": [min(speeds), max(speeds)] if speeds else None,
+        "action_indices": indices,
+        "invalid_frames": problems,
+    }

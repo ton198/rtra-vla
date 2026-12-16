@@ -4,7 +4,9 @@ import gzip
 import io
 import json
 import os
+import subprocess
 import tarfile
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -12,11 +14,14 @@ import pytest
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from rtra_vla.data.actions import ReverseAction, decode
+from rtra_vla.data.actions import TCP_COMMIT, ReverseAction, decode
 from rtra_vla.data.annotation import create_tasks, process
-from rtra_vla.data.bench2drive import prepare_clip
+from rtra_vla.data.bench2drive import inspect_rejection, prepare_clip
+from rtra_vla.data.export import audit_task, export, training_arrays
+from rtra_vla.data.quality import metrics
 from rtra_vla.data.schema import Layout, Settings, home
-from rtra_vla.data.storage import lines, read
+from rtra_vla.data.sources import FIRST, REVISION, fetch, inventory, sha256
+from rtra_vla.data.storage import lines, read, save
 from rtra_vla.data.tokenization import Student, load_student
 
 
@@ -186,3 +191,164 @@ def test_pinned_tokenizer() -> None:
     assert check.ids == [47427, 21272, 323, 6301, 369, 279, 72488, 7310, 8305, 13]
     assert not check.error
     assert student.check("<|im_start|>").error == "special token"
+
+
+def test_rejection_details(tmp_path: Path) -> None:
+    """All reverse indices survive in diagnostics, including those after the first."""
+    path = tmp_path / "archive.tar.gz"
+    archive(path, "reverse")
+    details = inspect_rejection(path, "sample", 10)
+    assert details["paired_frames"] == 3
+    assert [f["frame_id"] for f in details["invalid_frames"]] == [
+        "00000",
+        "00001",
+        "00002",
+    ]
+    assert details["action_indices"] == {30: 3}
+
+
+@pytest.fixture
+def publication(tmp_path: Path, student: Student) -> Layout:
+    """Stage a tiny complete task and explicitly rejected remainder for offline export."""
+    run = Layout(tmp_path, "test-run")
+    summary = run.run / "summary"
+    summary.mkdir(parents=True)
+    save(summary / "run.json", {"status": "running", "run_id": run.version})
+    archive_path = tmp_path / "sample.tar.gz"
+    archive(archive_path, "")
+    clip, details = prepare_clip(archive_path, run.processed / "images", "sample")
+    pilot = asdict(clip)
+    pilot["clip_id"] = FIRST
+    (run.processed / "images/sample").rename(run.processed / "images" / FIRST)
+    for frame in pilot["frames"]:
+        frame["rgb_front"] = frame["rgb_front"].replace("sample", FIRST)
+    lines(run.processed / "prepared.jsonl", [pilot])
+    manifest = []
+    for name, source in inventory().items():
+        row = {
+            **source,
+            "clip_id": name,
+            "revision": REVISION,
+            "tcp_commit": TCP_COMMIT,
+        }
+        if name == FIRST:
+            row.update(**details, status="prepared", frames=3)
+        else:
+            row.update(status="rejected", reason="fixture")
+        manifest.append(row)
+    lines(run.processed / "manifest.jsonl", manifest)
+    create_tasks(run, Settings(10, 2, 3))
+    task = run.tasks / FIRST
+    process(task, student, response((0, 10), (1, 9)))
+    process(task, student, response((1, 10)))
+    process(task, student, response((2, 10)))
+    return run
+
+
+def test_export(publication: Layout, student: Student) -> None:
+    """Reload original images, training dtypes and metrics, then reject overwriting."""
+    run = publication
+    assert audit_task(run, FIRST, student).is_file()
+    total = export(run, student)
+    assert total["decision_tokens"] == 30
+    assert total["rewrite_frames"] == 1
+    assert total["adjacent_repeat_rate"] == 1
+    assert len(read(run.dataset / "rejected.jsonl")) == 9
+    for directory in (run.dataset, run.run / "summary"):
+        subprocess.run(
+            ["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=directory, check=True
+        )
+    (clip,) = read(run.dataset / "accepted.jsonl")
+    arrays = training_arrays(clip)
+    assert arrays["decision_ids"].shape == (3, 10)
+    assert arrays["decision_ids"].dtype == np.int64
+    assert arrays["action"].shape == (3, 3)
+    assert arrays["action"].dtype == np.float32
+    assert all((run.dataset / name).is_file() for name in arrays["rgb_front"])
+    with pytest.raises(ValueError):
+        export(run, student)
+
+
+@pytest.mark.parametrize("filename", ["labels.jsonl", "frames.jsonl", "attempts.jsonl"])
+def test_mutated_task(publication: Layout, student: Student, filename: str) -> None:
+    """Reject independent changes to labels, input observations or successful attempts."""
+    path = publication.tasks / FIRST / filename
+    lines(path, read(path)[1:])
+    with pytest.raises(ValueError):
+        export(publication, student)
+    assert not publication.dataset.exists()
+
+
+def test_image_corruption(publication: Layout, student: Student) -> None:
+    """A modified JPEG must prevent publication even if decisions are intact."""
+    next((publication.processed / "images").rglob("*.jpg")).write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="image hash"):
+        audit_task(publication, FIRST, student)
+
+
+def test_metrics_boundaries() -> None:
+    """Repetition across clip boundaries is excluded and concurrent times overlap."""
+    frame = {
+        "decision": "same",
+        "action": [0, 0, 1],
+        "speed_mps": 0,
+        "expert_action_index": 0,
+    }
+    task = {
+        "rewritten_frames": 0,
+        "started_utc": "2026-01-01T00:00:00Z",
+        "ended_utc": "2026-01-01T00:00:02Z",
+    }
+    stats = metrics([{"frames": [frame]}] * 2, [task] * 2)
+    assert stats["adjacent_pairs"] == 0 and stats["adjacent_repeat_rate"] is None
+    assert stats["teacher_seconds"] == 4 and stats["annotation_wall_s"] == 2
+
+
+def test_verified_cache(tmp_path: Path) -> None:
+    """Promote complete partial bytes and avoid downloading or replacing verified raw files."""
+    destination = tmp_path / "data"
+    partial = tmp_path / "data.part"
+    partial.write_bytes(b"archive")
+    digest = sha256(partial)
+    fetch("invalid://unused", destination, digest, 7)
+    assert not partial.exists()
+    fetch("invalid://unused", destination, digest, 7)
+    with pytest.raises(ValueError, match="SHA256"):
+        fetch("invalid://unused", destination, "bad", 7)
+    assert destination.read_bytes() == b"archive"
+
+
+def test_resume_transfer(tmp_path: Path) -> None:
+    """Resume an incomplete local source with curl and require exact byte equality."""
+    source = tmp_path / "source"
+    source.write_bytes(b"123456789")
+    destination = tmp_path / "download"
+    (tmp_path / "download.part").write_bytes(b"123")
+    fetch(source.as_uri(), destination, sha256(source), 9)
+    assert destination.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"sample_hz": 0, "batch_size": 16, "max_rewrites": 3},
+        {"sample_hz": 10, "batch_size": 17, "max_rewrites": 3},
+        {"sample_hz": 10, "batch_size": 16, "max_rewrites": 4},
+    ],
+)
+def test_reject_config(kwargs: dict) -> None:
+    """Reject invalid sampling, contact sheet overflow and excessive retries."""
+    with pytest.raises(ValueError):
+        Settings(**kwargs)
+
+
+def test_resume_from_journal(layout: Layout, student: Student) -> None:
+    """Rebuild stale snapshots after a crash following durable journal publication."""
+    task = layout.tasks / "sample"
+    before = (task / "progress.json").read_bytes()
+    process(task, student, response((0, 10), (1, 10)))
+    (task / "progress.json").write_bytes(before)
+    lines(task / "labels.jsonl", [])
+    restored = process(task, student)
+    assert restored["requested"] == ["00002"]
+    assert len(read(task / "labels.jsonl")) == 2
