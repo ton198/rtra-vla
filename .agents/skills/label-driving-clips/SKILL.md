@@ -57,9 +57,19 @@ relevant. Do not describe, translate or reproduce the current control
 command. Do not invent explanations for expert behavior that the
 observations cannot support.
 
-High-level driving intentions are allowed when supported by the situation.
-Focus on what matters for the decision and why. Distinguish observed
-changes in speed or position from commanded inputs.
+Maintain a clear driving intention throughout the sequence. Make the
+current plan recoverable from the fragments written so far. Establish
+a supported intention early, such as following at a steady distance,
+slowing, preparing to stop, yielding, resuming progress, or allowing
+lateral clearance. Connect the intention to what you can see.
+
+When the appropriate intention changes, express the change in that
+frame. Do not wait for a later frame to reveal the new plan. When it
+stays the same, carry it forward implicitly while checking the evidence
+and unresolved risks. Small fluctuations in control need not mean a
+change of plan. Keep the plan distinct from observed motion. If the
+evidence is ambiguous, express a provisional intention and what remains
+uncertain. Avoid describing scenery without a bearing on the decision.
 
 Write natural, concise English. Avoid filler, repetitive control
 instructions and unnecessary scene descriptions.
@@ -101,7 +111,10 @@ For exactly the requested IDs on this page supply JSON on stdin, shaped
 `{"labels":[{"frame_id":"00000","decision":"..."}]}`. You can pair
 individually authored lines with requested IDs in code. Use
 `uv run scripts/validate_labels.py "$TASK" --preview` for optional counting.
-Manually edit candidates. Never truncate, pad, automatically generate
+Manually edit candidates. Before submitting, read the edited fragments
+together with the preceding text, including across page boundaries.
+Check grammar and that the current intention is clear without later text.
+Never truncate, pad, automatically generate
 phrases or skip frames. Use `--submit` instead of `--preview` to commit
 one batch. The response identifies locked count, next requested IDs, page,
 failed texts, lengths and accepted neighbors. Rewrite only failed IDs,
@@ -117,6 +130,8 @@ generated sample images and text in chronological order for ordinary motion,
 control changes, reverse requests and rewrites where available. Check for
 restated commands, unsupported future claims and consistency with earlier
 evidence. Look for judgments carried forward or revised as evidence changes.
+Check whether each intention change is understandable from the prefix
+and whether the active plan persists through brief input fluctuations.
 Record observations in the run review. Semantic review is qualitative.
 If local teacher counters are available, match each completed
 subagent to its session and record cumulative usage before export with

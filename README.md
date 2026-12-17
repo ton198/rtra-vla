@@ -21,7 +21,7 @@ uv run --locked scripts/prepare_annotation.py "$RUN_ID"
 
 ## 标注与恢复
 
-在本地 Codex 会话中使用 [label-driving-clips](.agents/skills/label-driving-clips/SKILL.md)，给主代理上一步的运行 ID。每个合格片段由一个独立视觉子代理完成，首段 HardBreakRoute 通过后其余最多三段并行。Python 只管理任务和计数。每个子代理按顺序看完整联系表、控制表，再逐批复看和标注。需要时从 task.json 的 images 根目录加载原图。方案 A 允许教师看当前专家动作来选择关注的问题。标签跟踪影响决策的证据、风险和不确定性，允许跨帧接续和修正判断。禁止复述当前控制指令或提前引用后续证据。
+在本地 Codex 会话中使用 [label-driving-clips](.agents/skills/label-driving-clips/SKILL.md)，给主代理上一步的运行 ID。每个合格片段由一个独立视觉子代理完成，首段 HardBreakRoute 通过后其余最多三段并行。Python 只管理任务和计数。每个子代理按顺序看完整联系表、控制表，再逐批复看和标注。需要时从 task.json 的 images 根目录加载原图。方案 A 允许教师看当前专家动作来选择关注的问题。强化意图的版本要求尽早明确有依据的驾驶意图，意图改变时在当帧更新，稳定时允许隐含延续。提交前连读相邻片段检查意图和语法。禁止复述当前控制指令或提前引用后续证据。
 
 ```bash
 CLIP=HardBreakRoute_Town01_Route30_Weather3
