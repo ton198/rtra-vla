@@ -142,3 +142,29 @@ uv run --locked python experiments/001-data-pipeline/compare_prompts.py "$OLD" "
 逐条复查方案 A 的 23 个倒挡请求帧和 17 个制动词命中。没有观察到复述倒挡指令，制动词均用于描述其他车辆及其灯光。DynamicObjectCrossing 的 00084–00087 把行人进入车道、对向车限制绕行与停车让行连起来。HardBreakRoute 的 00125–00134 区分了前车灯熄灭、可能起步和间距实际扩大。ParkedObstacle 的 00135–00150 根据亮灯位置调整了对灯色的判断。
 
 仍有问题。ControlLoss 的 00090 只提及路面裂纹，决策相关性偏弱。HardBreakRoute 的 00244–00245 拼接后缺动词，AccidentTwoWays 的 00197–00198 多出一个限定词。已锁定标签保持原文。下一轮宜在正式提交前连读预检后改过的句子及跨页衔接。方案 A 减少了直接的控制词提示，仍可能有后见偏差。未训练 Student，未测仿真效果。
+
+## 强化驾驶意图的方案 A
+
+从 `14a45b1` 建立独立工作树，使用 `ac00f61` 的标注技能，保留当前动作可见和每帧 10 token。Teacher 应尽早表达有证据支持的计划，计划变化时在当帧更新，不变时允许隐含延续。正式提交前连读相邻句子检查语法及意图。采用上方全量重标流程，不复用标签。运行 ID 为 `20261217T022017Z-ac00f61`，生成与对照均在本地 CPU 进行。
+
+### 动作信息的离线检查
+
+先用 `compare_prompts.py` 确认三份已校验的 Mini 发布数据具有相同输入。在包含 `action_probe.py` 的工作树中按以下命令复现。输出到标准输出，逐段明细含在 JSON 中。
+
+```bash
+export OPENBLAS_NUM_THREADS=1
+OLD=20261217T010335Z-61c19ad
+A=20261217T013619Z-19ad51e
+ID=20261217T022017Z-ac00f61
+for version in "$OLD" "$A"; do
+    uv run --locked python experiments/001-data-pipeline/compare_prompts.py "$version" "$ID"
+done
+for version in "$OLD" "$A" "$ID"; do
+    uv run --locked python experiments/001-data-pipeline/action_probe.py "$version"
+done
+```
+
+- 每折留出一整段，其余九段拟合带截距的多输出岭回归，平方误差求和，固定 L2 系数 10，截距不惩罚。十折留出的预测拼接后统一计算指标。每个版本独立拟合，用同一套参数。结果是小样本探索，未做超参搜索。
+- `state` 使用当帧速度除以 10、与上帧的速度差和上一帧四维专家动作。每段开头历史和速度差置零。`state_text` 额外加入当帧英文词是否出现以及过去四帧的词出现率，缺失历史按零处理。英文词由连续小写字母组成，先统一转小写，仅保留训练折至少三帧出现的词。
+- 回归目标是完整四维同帧专家指令，前三维在范围内裁剪后统计平均绝对误差（MAE，越低越好）。制动与倒挡请求另用未裁剪分数计算平均精确率（AP，越高越好），同分并列，无正例时为 null。`changed` 只统计与上一帧任一控制分量不同的帧，排除每段首帧，不单独拟合。
+- 此检查只能衡量给定标准文本时的线性可预测性。Teacher 能看当前动作，原版常直接提及控制指令。探针无图像，不建模语序，不包含 Student 的隐状态、生成误差和闭环反馈，无法用它推断真实动作头性能。三版均有完整片段预览，无法排除后见偏差。
