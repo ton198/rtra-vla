@@ -51,7 +51,10 @@ Each item must contain only frame_id and decision. No extra commentary.
 ~~~text
 Review the entire driving clip before labeling. Each frame contains a
 frame_id, front image, ego state, and the expert action associated with it.
-The action order is [steer, throttle, brake].
+The action order is [steer, throttle, brake, reverse]. The last value is
+a binary reverse gear request. A request does not establish backward motion
+or a pedal brake application. Use speed and visible evidence. Do not give
+real-world instructions to shift into reverse while moving.
 
 Follow the driving situation in chronological order. Return one fragment
 for every requested frame_id.
@@ -87,7 +90,7 @@ uncertainties to the coordinator, including any available usage statistics.
 Independently recheck saved IDs, actions and images via
 `uv run scripts/export_dataset.py RUN_ID --audit CLIP_ID`. Inspect the
 generated sample images and text in chronological order for ordinary motion,
-control changes and rewrites where available. Check for unsupported future
+control changes, reverse requests and rewrites where available. Check for unsupported future
 claims and consistency with earlier evidence and controls. Record observations
 in the run's review. Semantic review is qualitative. If local teacher counters are available, match each completed
 subagent to its session and record cumulative usage before export with

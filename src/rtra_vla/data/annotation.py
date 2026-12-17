@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .schema import Label, Layout, Settings
+from .schema import ACTION_ORDER, Label, Layout, Settings
 from .storage import lines, read, save
 from .tokenization import BUDGET, Student
 
@@ -30,7 +30,7 @@ def _overview(folder: Path, frames: list[dict], images: Path, batch: int) -> Non
         page = folder / f"{start // batch:03d}"
         canvas = Image.new("RGB", (1280, 720))
         draw = ImageDraw.Draw(canvas)
-        table = ["frame_id speed_mps steer throttle brake"]
+        table = ["frame_id speed_mps " + " ".join(ACTION_ORDER)]
         for i, frame in enumerate(frames[start : start + batch]):
             x, y = i % 4 * 320, i // 4 * 180
             with Image.open(images / frame["rgb_front"]) as image:

@@ -94,6 +94,9 @@ def sample_rows(frames: list[dict], retries: list[dict]) -> dict[str, list[dict]
         len(frames) // 2,
     )
     centers = {"ordinary": stable, "change": change}
+    reverse = next((i for i, f in enumerate(frames) if f["action"][3]), None)
+    if reverse is not None:
+        centers["reverse"] = reverse
     if retries:
         centers["rewrite"] = int(retries[0]["frame_id"])
     return {key: frames[max(0, i - 1) : i + 2] for key, i in centers.items()}
@@ -110,7 +113,10 @@ def review(layout: Layout, clip: dict) -> Path:
             x, y = i * 360, j * 256
             with Image.open(layout.processed / "images" / frame["rgb_front"]) as image:
                 canvas.paste(image.resize((360, 202), Image.Resampling.LANCZOS), (x, y))
-            caption = f"{key} {frame['frame_id']} {frame['speed_mps']:.2f} m/s {frame['action']}"
+            values = ", ".join(f"{value:g}" for value in frame["action"])
+            caption = (
+                f"{key} {frame['frame_id']} {frame['speed_mps']:.2f} m/s [{values}]"
+            )
             draw.text((x + 3, y + 203), caption, fill="black", font_size=14)
             text = frame["decision"]
             mid = text.rfind(" ", 0, 53) if len(text) > 53 else len(text)

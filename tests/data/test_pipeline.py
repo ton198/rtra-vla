@@ -14,12 +14,12 @@ import pytest
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from rtra_vla.data.actions import TCP_COMMIT, ReverseAction, decode
+from rtra_vla.data.actions import TCP_COMMIT, decode
 from rtra_vla.data.annotation import create_tasks, process
-from rtra_vla.data.bench2drive import inspect_rejection, prepare_clip
+from rtra_vla.data.bench2drive import prepare_clip
 from rtra_vla.data.export import audit_task, export, training_arrays
 from rtra_vla.data.quality import metrics
-from rtra_vla.data.schema import Layout, Settings, home
+from rtra_vla.data.schema import ACTION_ORDER, Layout, Settings, home
 from rtra_vla.data.sources import FIRST, REVISION, fetch, inventory, sha256
 from rtra_vla.data.storage import lines, read, save
 from rtra_vla.data.tokenization import Student, load_student
@@ -34,16 +34,16 @@ def test_bad_action(index: object) -> None:
 
 def test_actions() -> None:
     """Check steering order and boundaries of all forward groups and reverse."""
-    assert decode(0) == (0, 0, 1)
-    assert decode(6.0) == (0.1, 0.7, 0)
-    assert decode(10) == (-0.7, 0.3, 0)
-    assert decode(20) == (0.7, 0.3, 0)
-    assert decode(21) == (-1, 0, 0)
-    assert decode(25) == (0, 1, 0)
-    assert decode(29) == (1, 0, 0)
-    for index in range(30, 39):
-        with pytest.raises(ReverseAction):
-            decode(index)
+    assert decode(0) == (0, 0, 1, 0)
+    assert decode(6.0) == (0.1, 0.7, 0, 0)
+    assert decode(10) == (-0.7, 0.3, 0, 0)
+    assert decode(20) == (0.7, 0.3, 0, 0)
+    assert decode(21) == (-1, 0, 0, 0)
+    assert decode(25) == (0, 1, 0, 0)
+    assert decode(29) == (1, 0, 0, 0)
+    for i, s in enumerate((-0.5, -0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3, 0.5), 30):
+        assert decode(i) == (s, 0.5, 0.0, 1.0)
+    assert len({decode(i) for i in range(39)}) == 39
 
 
 def archive(path: Path, fault: str) -> None:
@@ -64,7 +64,13 @@ def archive(path: Path, fault: str) -> None:
                 f"anno/{n:05d}.json.gz",
                 gzip.compress(
                     json.dumps(
-                        {"speed": speed, "steer": 0, "throttle": 0, "brake": 1}
+                        {
+                            "speed": speed,
+                            "steer": 0,
+                            "throttle": 0,
+                            "brake": 1,
+                            "reverse": False,
+                        }
                     ).encode()
                 ),
             )
@@ -81,7 +87,7 @@ def archive(path: Path, fault: str) -> None:
                 put("expert_assessment/00000.npz", buffer.getvalue())
 
 
-@pytest.mark.parametrize("fault", ["missing", "duplicate", "jpeg", "speed", "reverse"])
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "jpeg", "speed"])
 def test_quarantine(tmp_path: Path, fault: str) -> None:
     """A bad record prevents any paired images from being published."""
     path = tmp_path / "archive.tar.gz"
@@ -126,7 +132,7 @@ def layout(tmp_path: Path) -> Layout:
                 "frame_id": f"{n:05d}",
                 "rgb_front": name,
                 "speed_mps": 0,
-                "action": [0, 0, 1],
+                "action": [0, 0, 1, 0],
                 "expert_action_index": 0,
             }
         )
@@ -193,18 +199,19 @@ def test_pinned_tokenizer() -> None:
     assert student.check("<|im_start|>").error == "special token"
 
 
-def test_rejection_details(tmp_path: Path) -> None:
-    """All reverse indices survive in diagnostics, including those after the first."""
+def test_reverse(tmp_path: Path) -> None:
+    """Keep the expert reverse flag even when same-frame anno disagrees."""
     path = tmp_path / "archive.tar.gz"
     archive(path, "reverse")
-    details = inspect_rejection(path, "sample", 10)
-    assert details["paired_frames"] == 3
-    assert [f["frame_id"] for f in details["invalid_frames"]] == [
-        "00000",
-        "00001",
-        "00002",
-    ]
-    assert details["action_indices"] == {30: 3}
+    clip, details = prepare_clip(path, tmp_path / "images", "sample")
+    assert [f.action for f in clip.frames] == [(-0.5, 0.5, 0.0, 1.0)] * 3
+    assert details["control_differences"][0]["anno"][-1] is False
+    assert training_arrays(
+        {
+            "clip_id": "sample",
+            "frames": [asdict(f) | {"decision_ids": [0] * 10} for f in clip.frames],
+        }
+    )["action"][:, 3].tolist() == [1.0, 1.0, 1.0]
 
 
 @pytest.fixture
@@ -230,6 +237,7 @@ def publication(tmp_path: Path, student: Student) -> Layout:
             "clip_id": name,
             "revision": REVISION,
             "tcp_commit": TCP_COMMIT,
+            "action_order": list(ACTION_ORDER),
         }
         if name == FIRST:
             row.update(**details, status="prepared", frames=3)
@@ -262,7 +270,7 @@ def test_export(publication: Layout, student: Student) -> None:
     arrays = training_arrays(clip)
     assert arrays["decision_ids"].shape == (3, 10)
     assert arrays["decision_ids"].dtype == np.int64
-    assert arrays["action"].shape == (3, 3)
+    assert arrays["action"].shape == (3, 4)
     assert arrays["action"].dtype == np.float32
     assert all((run.dataset / name).is_file() for name in arrays["rgb_front"])
     with pytest.raises(ValueError):
@@ -290,7 +298,7 @@ def test_metrics_boundaries() -> None:
     """Repetition across clip boundaries is excluded and concurrent times overlap."""
     frame = {
         "decision": "same",
-        "action": [0, 0, 1],
+        "action": [0, 0, 1, 0],
         "speed_mps": 0,
         "expert_action_index": 0,
     }

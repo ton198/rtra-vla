@@ -6,7 +6,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-Action = tuple[float, float, float]  # steer, throttle, brake
+ACTION_ORDER = ("steer", "throttle", "brake", "reverse")
+Action = tuple[float, float, float, float]  # reverse is exactly 0.0 or 1.0
 
 
 @dataclass(frozen=True)

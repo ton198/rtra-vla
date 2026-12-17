@@ -11,17 +11,16 @@ import numpy as np
 from .actions import TCP_COMMIT
 from .annotation import now
 from .audit import assemble, review, validate_clip
-from .bench2drive import inspect_rejection
 from .quality import metrics, report
-from .schema import Layout
-from .sources import RAW, REVISION, inventory, verify
+from .schema import ACTION_ORDER, Layout
+from .sources import REVISION, inventory
 from .storage import checksums, lines, read, save, write_text
 from .tokenization import BUDGET, MODEL, SHA256, Student
 from .tokenization import REVISION as TOKENIZER_REVISION
 
 
 def training_arrays(clip: dict) -> dict[str, np.ndarray]:
-    """Return CPU [T] paths, speeds and indices, [T,10] IDs and [T,3] raw controls."""
+    """Return CPU [T] paths, speeds and indices, [T,10] IDs and [T,4] raw controls."""
     frames = clip["frames"]
     result = {
         key: np.asarray([frame[key] for frame in frames], dtype=dtype)
@@ -34,11 +33,13 @@ def training_arrays(clip: dict) -> dict[str, np.ndarray]:
         )
     }
     for key, values in result.items():
-        dims = {"decision_ids": (BUDGET,), "action": (3,)}.get(key, ())
+        dims = {"decision_ids": (BUDGET,), "action": (len(ACTION_ORDER),)}.get(key, ())
         if values.shape != (len(frames), *dims) or (
             key != "rgb_front" and not np.isfinite(values).all()
         ):
             raise ValueError(f"{clip['clip_id']}: invalid {key}")
+    if not np.isin(result["action"][:, 3], (0, 1)).all():
+        raise ValueError("Nonbinary reverse command")
     return result
 
 
@@ -53,6 +54,7 @@ def _inputs(layout: Layout) -> tuple[list[dict], dict[str, dict]]:
         name = row["clip_id"]
         if (
             row["status"] not in ("prepared", "rejected")
+            or row["action_order"] != list(ACTION_ORDER)
             or row["revision"] != REVISION
             or row["tcp_commit"] != TCP_COMMIT
             or row["sha256"] != source[name]["sha256"]
@@ -116,13 +118,6 @@ def _collect(layout: Layout, student: Student) -> tuple[list[dict], list[dict], 
             "budget": BUDGET,
         }
         if meta["status"] == "rejected":
-            # The pilot manifest predated structured rejection kinds.
-            if meta.get("failure_kind") == "ReverseAction" or (
-                "failure_kind" not in meta and "ReverseAction" in meta["reason"]
-            ):
-                path = layout.root / RAW / f"{name}.tar.gz"
-                verify(path, meta["sha256"], meta["size"])
-                meta.update(inspect_rejection(path, name, meta["sample_hz"]))
             continue
         task = layout.tasks / name
         state = json.loads((task / "progress.json").read_text())
@@ -158,12 +153,6 @@ def _collect(layout: Layout, student: Student) -> tuple[list[dict], list[dict], 
         m.get("paired_frames", m.get("frames", 0))
         for m in manifest
         if m["status"] == "rejected"
-    )
-    total["reverse_indices"] = sum(
-        1
-        for m in manifest
-        for item in m.get("invalid_frames", [])
-        if "anno_reverse" in item
     )
     total["control_differences"] = sum(
         m["control_differences"] for m in per_clip.values()

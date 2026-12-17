@@ -5,6 +5,7 @@ from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
+from .schema import ACTION_ORDER
 from .tokenization import BUDGET
 from .usage import aggregate
 
@@ -40,10 +41,11 @@ def metrics(clips: list[dict], tasks: list[dict]) -> dict:
             (b - a).total_seconds() for a, b in zip(starts, ends, strict=True)
         ),
         "codex_usage": aggregate(tasks),
+        "reverse_indices": sum(int(f["action"][3]) for f in frames),
         "indices": Counter(f["expert_action_index"] for f in frames),
         "controls": {
             name: Counter(f["action"][i] for f in frames)
-            for i, name in enumerate(("steer", "throttle", "brake"))
+            for i, name in enumerate(ACTION_ORDER)
         },
         "speed_range_mps": [
             min(f["speed_mps"] for f in frames),
@@ -59,25 +61,6 @@ def _distribution(counts: dict) -> str:
     return "，".join(f"{value} × {count}" for value, count in sorted(counts.items()))
 
 
-def _rejection_rows(rejected: list[dict]) -> list[str]:
-    """Distinguish unrepresentable action indices from observed vehicle motion."""
-    rows = []
-    for row in rejected:
-        name = row["clip_id"]
-        if "paired_frames" not in row:
-            rows.append(f"- {name} {row['reason']}")
-            continue
-        rows.append(
-            f"- {name} 共配对 {row['paired_frames']} 帧，{row['paired_duration_s']:.1f} 秒。整段隔离，未交付任何帧。"
-        )
-        for item in row["invalid_frames"]:
-            message = f"  - 帧 {item['frame_id']}，{item['reason']}"
-            if "anno_reverse" in item:
-                message += f"，车速 {item['speed_mps']:.3f} m/s，anno.reverse={item['anno_reverse']}"
-            rows.append(message)
-    return rows
-
-
 def report(summary: Path, stats: dict) -> str:
     """Include relative links to checked image samples and optional coordinator observations."""
     total = stats["total"]
@@ -86,7 +69,7 @@ def report(summary: Path, stats: dict) -> str:
         "",
         f"交付 {total['clips']} 段，共 {total['frames']} 帧、{total['decision_tokens']} 个 Student token。隔离 {len(stats['rejected'])} 段。",
         "",
-        f"共排除 {total['excluded_boundary_records']} 条无配对边界记录。隔离段中已确认配对 {total['quarantined_paired_frames']} 帧，其中 {total['reverse_indices']} 帧带 TCP 倒挡索引。倒挡标志来自指定动作表，不足以证明车辆实际倒车。",
+        f"共排除 {total['excluded_boundary_records']} 条无配对边界记录。隔离段中已确认配对 {total['quarantined_paired_frames']} 帧。交付的动作中有 {total['reverse_indices']} 帧带 TCP 倒挡索引。倒挡标志来自指定动作表，不足以证明车辆实际倒车。",
         "",
         "|片段|帧|token|首轮通过|返工|相邻重复|标注秒数|anno 差异帧|",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -107,7 +90,7 @@ def report(summary: Path, stats: dict) -> str:
             "",
             f"各段标注累计 {total['teacher_seconds']:.1f} 秒。合计墙钟时间从首段开始到末段结束，包含检查和调度间隔。",
             "",
-            "首轮指首次正式提交，预检不计入。返工率按至少重写一次的帧计算。重复率按段内相邻文本完全相同的对数除以段内相邻对总数计算。动作索引、三个控制维度的计数及逐段统计见 [metrics.json](metrics.json)。",
+            "首轮指首次正式提交，预检不计入。返工率按至少重写一次的帧计算。重复率按段内相邻文本完全相同的对数除以段内相邻对总数计算。动作索引、四个控制维度的计数及逐段统计见 [metrics.json](metrics.json)。",
             "",
             "保留原始有符号车速。时长按有效帧数除以采样率估算。同帧 anno 控制量仅用于诊断，专家指令取同帧 TCP 索引。逐帧差异和边界排除项见 manifest.jsonl。",
             "",
@@ -115,7 +98,7 @@ def report(summary: Path, stats: dict) -> str:
             "",
         ]
     )
-    rows.extend(_rejection_rows(stats["rejected"]))
+    rows.extend(f"- {r['clip_id']} {r['reason']}" for r in stats["rejected"])
     rows.extend(
         [
             "",
@@ -154,7 +137,7 @@ def report(summary: Path, stats: dict) -> str:
             "",
             "## 视觉抽查",
             "",
-            "每行从左至右按时间排列，车速单位为 m/s，动作依次为转向、油门和制动。有正式返工时附首次返工附近帧。Teacher 可预览完整片段，标签属于事后解释。抽查无法证明每帧均无未来信息泄漏。",
+            "每行从左至右按时间排列，车速单位为 m/s，动作依次为转向、油门、制动和倒挡标志。有正式返工时附首次返工附近帧。Teacher 可预览完整片段，标签属于事后解释。抽查无法证明每帧均无未来信息泄漏。",
             "",
         ]
     )
