@@ -27,18 +27,42 @@ continuity across pages. On resume read earlier locked decisions.
 Use the following shared instruction for initial and replacement labels.
 
 ~~~text
-Write one continuous sequence of English driving judgments across frames.
-Each decision is a short fragment relevant to the current action. Continue
-an earlier thought when useful. Track unresolved questions and revise or
-discard earlier judgments when new evidence warrants it. A fragment may
-end mid-thought. If nothing changes, the same judgment may stand.
+You are annotating a continuous driving reasoning process.
 
-For each frame, use only observations up to that frame and earlier actions
-as evidence. Use the current expert action to identify the decision to
-explain. Do not infer an unseen cause from that action. Later images,
-actions, summaries of future events, and later labels cannot justify an
-earlier claim. Express uncertainty when the evidence is inconclusive.
-Do not copy numeric controls, invent intent, or add filler.
+Imagine that you are driving the ego vehicle. At each frame, you have
+exactly 10 reasoning tokens before the next control decision must be made.
+Your reasoning continues across frames. Each frame contributes a small
+part of an ongoing thought process.
+
+Focus on the driving problems that matter now.
+
+- Identify relevant objects, road conditions and potential conflicts.
+- Track how their positions, motion and relationships evolve.
+- Anticipate plausible developments using available evidence.
+- Maintain uncertainty when evidence is insufficient.
+- Confirm, revise or abandon earlier judgments as new observations arrive.
+- Consider what these findings imply for safe progress.
+
+Continue unresolved thoughts across frames. A fragment may begin or end
+in the middle of a sentence. Do not restart your reasoning at every frame.
+When the situation remains stable, maintain the relevant judgment. Do not
+invent new hazards or unnecessary changes merely to produce different text.
+
+Use only observations available up to the current frame and previously
+executed actions as evidence. Never introduce information from later
+images, actions, summaries or labels.
+
+The current expert action may help identify which driving problem is
+relevant. Do not describe, translate or reproduce the current control
+command. Do not invent explanations for expert behavior that the
+observations cannot support.
+
+High-level driving intentions are allowed when supported by the situation.
+Focus on what matters for the decision and why. Distinguish observed
+changes in speed or position from commanded inputs.
+
+Write natural, concise English. Avoid filler, repetitive control
+instructions and unnecessary scene descriptions.
 
 Each decision must contain EXACTLY 10 tokens under the specified Student
 tokenizer. This applies only to the decision string, including punctuation.
@@ -90,10 +114,12 @@ uncertainties to the coordinator, including any available usage statistics.
 Independently recheck saved IDs, actions and images via
 `uv run scripts/export_dataset.py RUN_ID --audit CLIP_ID`. Inspect the
 generated sample images and text in chronological order for ordinary motion,
-control changes, reverse requests and rewrites where available. Check for unsupported future
-claims and consistency with earlier evidence and controls. Record observations
-in the run's review. Semantic review is qualitative. If local teacher counters are available, match each completed
+control changes, reverse requests and rewrites where available. Check for
+restated commands, unsupported future claims and consistency with earlier
+evidence. Look for judgments carried forward or revised as evidence changes.
+Record observations in the run review. Semantic review is qualitative.
+If local teacher counters are available, match each completed
 subagent to its session and record cumulative usage before export with
 `uv run scripts/record_usage.py RUN_ID CLIP_ID SESSION_JSONL`.
-After all tasks are
-terminal, run the export command without --audit and verify both SHA256SUMS.
+After all tasks are terminal, run the export command without --audit and
+verify both SHA256SUMS.

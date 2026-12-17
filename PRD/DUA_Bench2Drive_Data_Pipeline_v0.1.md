@@ -69,52 +69,11 @@ flowchart TB
 
 **跨帧持续推理。** 每帧用 10 个 token 推进与当前动作有关的判断，可以承接上一帧未完成的思路，无需每帧重述完整的动作和理由。例如，先注意到路口有横向来车，车辆被遮挡时保留对行驶方向的不确定性，重新看见车辆后再根据运动方向确认或推翻先前判断。证据未变时可以维持原判断。
 
-**证据截至当前帧。** Teacher 可以通读全片。写第 $t$ 帧时，只用截至该帧的观测和此前的动作支持判断。当前专家动作用来明确需要解释的决策，不能单凭它反推尚不可见的原因。例如，遮挡期间可以提醒注意盲区，不能因为后来有行人出现就断言盲区里有行人。首版通过提示词引导这一点，沿用首段人工抽查，不增加逐帧语义验收或自动拒收条件。
+**证据截至当前帧。** Teacher 可以通读全片。写第 $t$ 帧时，只用截至该帧的观测和此前的动作支持判断。方案 A 保留当前专家动作供 Teacher 选择关注的问题。允许表达有证据支持的高层意图，禁止复述当前控制指令或据此反推不可见的原因。例如，遮挡期间可以提醒注意盲区，不能因为后来有行人出现就断言盲区里有行人。首版通过提示词引导这一点，沿用首段人工抽查，不增加逐帧语义验收或自动拒收条件。
 
-### 首轮和重写共用的提示词
+### 方案 A 的标注提示词
 
-每次请求先发送以下规则，再追加对应轮次的任务。分段标注和重写时同样适用。
-
-~~~text
-Write one continuous sequence of English driving judgments across frames.
-Each decision is a short fragment relevant to the current action. Continue
-an earlier thought when useful. Track unresolved questions and revise or
-discard earlier judgments when new evidence warrants it. A fragment may
-end mid-thought. If nothing changes, the same judgment may stand.
-
-For each frame, use only observations up to that frame and earlier actions
-as evidence. Use the current expert action to identify the decision to
-explain. Do not infer an unseen cause from that action. Later images,
-actions, summaries of future events, and later labels cannot justify an
-earlier claim. Express uncertainty when the evidence is inconclusive.
-Do not copy numeric controls, invent intent, or add filler.
-
-Each decision must contain EXACTLY 10 tokens under the specified Student
-tokenizer. This applies only to the decision string, including punctuation.
-Keep each frame_id unchanged. Return one JSON object with a labels array.
-Each item must contain only frame_id and decision. No extra commentary.
-~~~
-
-### 首轮提示词草案
-
-~~~text
-Review the entire driving clip before labeling. Each frame contains a
-frame_id, front image, ego state, and the expert action associated with it.
-The action order is [steer, throttle, brake, reverse]. The final field is a binary gear request and does not establish actual backward motion.
-
-Follow the driving situation in chronological order. Return one fragment
-for every requested frame_id.
-~~~
-
-### 重写提示词草案
-
-~~~text
-Return replacements only for the listed frame_ids. Use the previous
-fragments and measured token counts where available. Preserve supported
-judgments and their degree of uncertainty. Keep the reasoning coherent
-with neighboring fragments without moving later evidence into earlier
-frames. Leave all locked fragments unchanged and omit them from the reply.
-~~~
+首轮和重写统一使用 [标注技能的 Assigned teacher 规则](../.agents/skills/label-driving-clips/SKILL.md#assigned-teacher)，分别追加 Initial request 或 Replacement request。技能文件是提示词原文的唯一来源，复现时按运行记录的 Git 提交读取。首轮和重写都要区分车速、位置等观测变化与当帧控制指令。跨帧判断允许在一句话中间暂停，不能用后续证据补写先前的结论。
 
 ## 5. Agent 校验与返工
 
