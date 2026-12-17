@@ -73,6 +73,15 @@ def split_windows(
     )
 
 
+@dataclass(frozen=True)
+class WindowInfo:
+    """Only scalar metadata crosses worker queues alongside the collated tensors."""
+
+    clip: str
+    start: int
+    length: int
+
+
 @dataclass
 class Batch:
     """Padded CPU sequences. readouts[t] is the position of decision token K."""
@@ -84,7 +93,7 @@ class Batch:
     readouts: list[int]
     valid: Tensor  # bool [B,T]
     actions: Tensor  # float [B,T,4]
-    windows: list[Window]
+    windows: list[WindowInfo]
 
 
 class Collator:
@@ -160,5 +169,6 @@ class Collator:
             readouts,
             valid,
             actions,
-            windows,
+            # Sending the original dataset tensors retains shared FDs for the whole epoch.
+            [WindowInfo(w.clip, w.start, len(w.images)) for w in windows],
         )

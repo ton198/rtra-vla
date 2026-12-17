@@ -10,6 +10,8 @@ from torch import Tensor
 from torch.utils.data import DataLoader
 from transformers import PreTrainedTokenizerBase
 
+from rtra_vla.data.tokenization import BUDGET
+
 from .model import DrivingModel, controls, losses, normalized
 
 logger = logging.getLogger(__name__)
@@ -69,7 +71,9 @@ def evaluate(
     with destination.open("x", encoding="utf-8") as stream:
         for number, batch in enumerate(loader, 1):
             target = batch.actions[batch.valid]
-            labels = torch.cat([w.decisions for w in batch.windows])
+            labels = torch.stack(
+                [batch.ids[:, r + 1 - BUDGET : r + 1] for r in batch.readouts], dim=1
+            )[batch.valid]
             with torch.autocast(
                 device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
             ):
@@ -86,7 +90,7 @@ def evaluate(
             references = tokenizer.batch_decode(labels.tolist())
             i = 0
             for w in batch.windows:
-                for j in range(len(w.images)):
+                for j in range(w.length):
                     clips.append(w.clip)
                     history.append(j > 0)
                     row = {

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 
 from rtra_vla.data.schema import ACTION_ORDER, Layout
 from rtra_vla.data.storage import lines
@@ -59,3 +59,59 @@ def test_duplicate_or_gap_fails(tmp_path: Path) -> None:
         split_windows(tmp_path, ["a", "b"], 8, 42, 1)
     with pytest.raises(ValueError, match="Non-contiguous"):
         split_windows(tmp_path, ["a", "c"], 8, 42, 1)
+
+
+def limit_worker_files(worker_id: int) -> None:
+    """Constrain the data worker only, leaving the calling process untouched."""
+    import resource
+
+    _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (128, hard))
+
+
+def test_loader_keeps_bounded_descriptors(tmp_path: Path) -> None:
+    """More distinct windows than the worker FD limit must remain iterable."""
+    from types import SimpleNamespace
+
+    from PIL import Image
+    from torch.utils.data import DataLoader
+    from transformers import Qwen2VLImageProcessor
+
+    from rtra_vla.sft.windows import Collator, Window
+
+    class Tokenizer:
+        """Minimal format tokenizer for testing the worker queue without a checkpoint."""
+
+        pad_token_id = 0
+
+        def encode(self, text: str, add_special_tokens: bool) -> list[int]:
+            """Give format fields a single token independent of content."""
+            return [1]
+
+    image = tmp_path / "image.jpg"
+    Image.new("RGB", (32, 32)).save(image)
+    proc = SimpleNamespace(
+        tokenizer=Tokenizer(),
+        image_processor=Qwen2VLImageProcessor(patch_size=16),
+        image_token_id=60,
+    )
+    data = [
+        Window("clip", i, [image], [1.0], torch.full((1, 10), i), torch.zeros(1, 4))
+        for i in range(256)
+    ]
+    loader = DataLoader(
+        data,
+        batch_size=4,
+        num_workers=1,
+        worker_init_fn=limit_worker_files,
+        multiprocessing_context="fork",
+        collate_fn=Collator(proc, "drive", 32, 32),
+        timeout=15,
+    )
+    frames = []
+    for batch in loader:
+        assert batch.ids[:, batch.readouts[0]].tolist() == [
+            w.start for w in batch.windows
+        ]
+        frames.extend(w.start for w in batch.windows)
+    assert frames == list(range(len(data)))
