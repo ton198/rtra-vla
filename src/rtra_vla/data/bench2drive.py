@@ -1,4 +1,4 @@
-"""Stream Mini archives and align verified observations to same-frame TCP actions.
+"""Stream Bench2Drive archives and align verified observations to same-frame TCP actions.
 
 Only paired original JPEGs are published. No teacher text enters preparation.
 """
@@ -20,7 +20,7 @@ from PIL import Image
 
 from .actions import TCP_COMMIT, decode
 from .schema import ACTION_ORDER, Clip, Frame, Layout, Settings
-from .sources import BASE, RAW, REVISION, inventory, sha256, verify
+from .sources import DOWNLOAD_ROOT, REVISION, inventory, raw_dir, sha256, verify
 from .storage import lines
 
 _STREAMS = {"camera/rgb_front": ".jpg", "anno": ".json.gz", "expert_assessment": ".npz"}
@@ -166,16 +166,19 @@ def prepare_clip(path: Path, images: Path, clip: str) -> tuple[Clip, dict]:
     }
 
 
-def prepare(layout: Layout, config: Settings) -> list[dict]:
+def prepare(
+    layout: Layout, config: Settings, *, base_batch: int | None = None
+) -> list[dict]:
     """Verify the full inventory and retain independent failure records per clip."""
     output = layout.processed
     output.mkdir(parents=True)
     manifest, prepared, failures = [], [], []
-    for clip, entry in inventory().items():
-        path = layout.root / RAW / f"{clip}.tar.gz"
+    for clip, entry in inventory(base_batch).items():
+        path = raw_dir(layout.root, base_batch) / f"{clip}.tar.gz"
         row = {
             "clip_id": clip,
-            "source": f"{BASE}/{path.name}",
+            "base_batch": base_batch,
+            "source": f"{DOWNLOAD_ROOT}/{path.name}",
             **entry,
             "revision": REVISION,
             "tcp_commit": TCP_COMMIT,

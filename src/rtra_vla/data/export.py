@@ -1,4 +1,4 @@
-"""Publish self-contained Mini clips, per-run metrics and a checked training interface."""
+"""Publish self-contained driving clips, per-run metrics and a checked training interface."""
 
 import json
 import shutil
@@ -50,13 +50,16 @@ def _inputs(layout: Layout) -> tuple[list[dict], dict[str, dict]]:
     """Check every inventory entry and the exact set of prepared clips."""
     manifest = read(layout.processed / "manifest.jsonl")
     prepared = read(layout.processed / "prepared.jsonl")
-    source = inventory()
+    # Existing Mini runs predate the batch field.
+    batch = json.loads((layout.run / "summary/run.json").read_text()).get("base_batch")
+    source = inventory(batch)
     if [row["clip_id"] for row in manifest] != list(source):
-        raise ValueError("Incomplete or duplicate Mini inventory")
+        raise ValueError("Incomplete or duplicate clip inventory")
     for row in manifest:
         name = row["clip_id"]
         if (
             row["status"] not in ("prepared", "rejected")
+            or row.get("base_batch") != batch
             or row["action_order"] != list(ACTION_ORDER)
             or row["revision"] != REVISION
             or row["tcp_commit"] != TCP_COMMIT
@@ -209,7 +212,9 @@ def export(layout: Layout, student: Student) -> dict:
         _deliver(staging, layout, clips, manifest, student)
         staging.rename(layout.dataset)
     save(summary / "metrics.json", stats)
-    write_text(summary / "report.md", report(summary, stats))
+    write_text(
+        summary / "report.md", report(summary, stats, base_batch=run.get("base_batch"))
+    )
     status = "partial" if stats["rejected"] else "success"
     run.update(
         status=status if clips else "failed",

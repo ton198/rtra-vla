@@ -61,15 +61,16 @@ def _distribution(counts: dict) -> str:
     return "，".join(f"{value} × {count}" for value, count in sorted(counts.items()))
 
 
-def report(summary: Path, stats: dict) -> str:
+def report(summary: Path, stats: dict, *, base_batch: int | None = None) -> str:
     """Include relative links to checked image samples and optional coordinator observations."""
     total = stats["total"]
     current = stats["current_run"]
     current_wall = (
         f"{current['annotation_wall_s']:.1f} 秒" if current["clips"] else "无新增任务"
     )
+    selection = "Mini" if base_batch is None else f"Base 第 {base_batch} 批"
     rows = [
-        "# Bench2Drive Mini 数据质量报告",
+        f"# Bench2Drive {selection} 数据质量报告",
         "",
         f"本轮新标注 {current['frames']} 帧，复用 {total['reused_frames']} 帧。表中 ＊ 号标识原样复用的片段，其耗时和用量来自原运行。",
         "",

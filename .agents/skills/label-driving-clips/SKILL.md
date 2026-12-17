@@ -1,6 +1,6 @@
 ---
 name: label-driving-clips
-description: Coordinate or perform local Codex visual annotation of prepared Bench2Drive Mini clips with exact Student token checks and same-teacher retries. Use for data production or resuming annotation, excluding training.
+description: Coordinate or perform local Codex visual annotation of prepared Bench2Drive Mini or Base clips with exact Student token checks and same-teacher retries. Use for data production or resuming annotation, excluding training.
 ---
 
 # Scope and dispatch
@@ -8,11 +8,21 @@ description: Coordinate or perform local Codex visual annotation of prepared Ben
 Work from the project root. The coordinator prepares tasks with
 `uv run scripts/prepare_annotation.py RUN_ID`. Use one independent Codex
 teacher per eligible clip under the printed directory. Assign its absolute
-directory as TASK. Finish and audit HardBreakRoute (292 frames, 2920 IDs)
-first. Then schedule remaining clips with at most three active teachers,
-one writer per TASK. Keep the same teacher for rewrites. Resume pending
-tasks from their journal, skip completed ones and retain rejections. No
-external model services, synthetic labels or control-based text generation.
+directory as TASK. Use the driving intention prompt below for all new labels.
+
+For Base, follow the repository README. Check `uv run scripts/base_batches.py`
+for existing runs before downloading or starting a batch. The 10 overlapping
+Mini clips are already labeled in the selected Mini release and are excluded
+from these batches. Use the first eligible clip in prepared.jsonl as the
+pilot. Its frame count comes from the run manifest. Never substitute the
+Mini pilot for a Base clip. For Mini the pilot remains HardBreakRoute
+(292 frames, 2920 IDs).
+
+Finish and audit the pilot first, then schedule remaining clips with at
+most three active teachers, one writer per TASK. Keep the same teacher
+for rewrites. Resume pending tasks from their journal, skip completed ones
+and retain rejections. No external model services, synthetic labels or
+control-based text generation.
 
 # Assigned teacher
 

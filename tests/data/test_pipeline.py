@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -20,7 +21,14 @@ from rtra_vla.data.bench2drive import prepare_clip
 from rtra_vla.data.export import audit_task, export, training_arrays
 from rtra_vla.data.quality import metrics
 from rtra_vla.data.schema import ACTION_ORDER, Layout, Settings, home
-from rtra_vla.data.sources import FIRST, REVISION, fetch, inventory, sha256
+from rtra_vla.data.sources import (
+    FIRST,
+    REVISION,
+    base_batches,
+    fetch,
+    inventory,
+    sha256,
+)
 from rtra_vla.data.storage import lines, read, save
 from rtra_vla.data.tokenization import Student, load_student
 
@@ -214,31 +222,37 @@ def test_reverse(tmp_path: Path) -> None:
     )["action"][:, 3].tolist() == [1.0, 1.0, 1.0]
 
 
-def _stage_release(tmp_path: Path, mode: str) -> Layout:
-    """Build a Mini manifest with one tiny prepared archive and nine explicit rejections."""
+def _stage_release(tmp_path: Path, mode: str, base_batch: int | None = None) -> Layout:
+    """Stage one complete tiny clip and explicitly reject the rest of its selection."""
     run = Layout(tmp_path, "test-run")
     summary = run.run / "summary"
     summary.mkdir(parents=True)
-    save(summary / "run.json", {"status": "running", "run_id": run.version})
+    entries = inventory(base_batch)
+    first = next(iter(entries))
+    selection = {} if base_batch is None else {"base_batch": base_batch}
+    save(
+        summary / "run.json", {"status": "running", "run_id": run.version, **selection}
+    )
     archive_path = tmp_path / "sample.tar.gz"
     archive(archive_path, mode)
     clip, details = prepare_clip(archive_path, run.processed / "images", "sample")
     pilot = asdict(clip)
-    pilot["clip_id"] = FIRST
-    (run.processed / "images/sample").rename(run.processed / "images" / FIRST)
+    pilot["clip_id"] = first
+    (run.processed / "images/sample").rename(run.processed / "images" / first)
     for frame in pilot["frames"]:
-        frame["rgb_front"] = frame["rgb_front"].replace("sample", FIRST)
+        frame["rgb_front"] = frame["rgb_front"].replace("sample", first)
     lines(run.processed / "prepared.jsonl", [pilot])
     manifest = []
-    for name, source in inventory().items():
+    for name, source in entries.items():
         row = {
             **source,
+            **selection,
             "clip_id": name,
             "revision": REVISION,
             "tcp_commit": TCP_COMMIT,
             "action_order": list(ACTION_ORDER),
         }
-        if name == FIRST:
+        if name == first:
             row.update(**details, status="prepared", frames=3)
         else:
             row.update(status="rejected", reason="fixture")
@@ -438,3 +452,71 @@ def test_artifact_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("RTRA_HOME", str(checkout / "outputs"))
     with pytest.raises(ValueError, match="outside the repository"):
         home()
+
+
+def test_base_coverage() -> None:
+    """All 1,000 official archives are accounted for once, including unchanged Mini."""
+    expected = json.loads(Path("configs/base.json").read_text())
+    batches = base_batches()
+    assert len(batches) == 33
+    combined = inventory()
+    assert len(combined) == 10
+    for n, batch in enumerate(batches, 1):
+        assert list(batch) == list(inventory(n))
+        assert len(batch) == 30 and not combined.keys() & batch.keys()
+        assert len({c.split("_")[0] for c in batch}) >= 25
+        combined.update(batch)
+    assert {name + ".tar.gz": meta for name, meta in combined.items()} == expected
+
+
+@pytest.mark.parametrize("number", [0, -1, 34, True])
+def test_invalid_base_number(number: int) -> None:
+    """Do not allow out-of-range or boolean batch numbers to select another dataset."""
+    with pytest.raises(ValueError, match="Base batch"):
+        inventory(number)
+
+
+def test_missing_base_files(tmp_path: Path) -> None:
+    """A missed download must not allocate a run or quarantine a whole batch."""
+    result = subprocess.run(
+        [sys.executable, "scripts/prepare_data.py", "no-files", "--base-batch", "1"],
+        env={**os.environ, "RTRA_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0 and "Missing Base archives" in result.stderr
+    assert not Layout(tmp_path, "no-files").run.exists()
+
+
+def test_base_export(tmp_path: Path, student: Student) -> None:
+    """Keep Base selection through review, publication and batch status."""
+    run = _stage_release(tmp_path, "reverse", base_batch=1)
+    name = next(iter(inventory(1)))
+    create_tasks(run, Settings(10, 16, 3))
+    process(run.tasks / name, student, response((0, 10), (1, 10), (2, 10)))
+    assert audit_task(run, name, student).exists()
+    stats = export(run, student)
+    assert stats["quarantined_clips"] == 29 and stats["reverse_indices"] == 3
+    assert "Base 第 1 批" in (run.run / "summary/report.md").read_text()
+    assert {row["base_batch"] for row in read(run.dataset / "manifest.jsonl")} == {1}
+    plan = subprocess.run(
+        [sys.executable, "scripts/base_batches.py"],
+        env={**os.environ, "RTRA_HOME": str(tmp_path)},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert "test-run (partial)" in plan.stdout.splitlines()[1]
+
+
+def test_base_batch_mismatch(tmp_path: Path, student: Student) -> None:
+    """Fail the full inventory check if the recorded run changes to a different batch."""
+    run = _stage_release(tmp_path, "", base_batch=1)
+    save(
+        run.run / "summary/run.json",
+        {"run_id": run.version, "base_batch": 2, "status": "running"},
+    )
+    with pytest.raises(ValueError, match="inventory"):
+        export(run, student)
+    assert not run.dataset.exists()

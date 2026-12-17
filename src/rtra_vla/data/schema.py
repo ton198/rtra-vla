@@ -6,6 +6,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+RUNS = Path("runs/001-data-pipeline")
 ACTION_ORDER = ("steer", "throttle", "brake", "reverse")
 Action = tuple[float, float, float, float]  # reverse is exactly 0.0 or 1.0
 
@@ -93,7 +94,7 @@ class Layout:
     @property
     def run(self) -> Path:
         """Locate logs, summary and task outputs."""
-        return self.root / "runs/001-data-pipeline" / self.version
+        return self.root / RUNS / self.version
 
     @property
     def tasks(self) -> Path:
