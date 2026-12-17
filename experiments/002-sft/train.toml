@@ -1,0 +1,28 @@
+# First joint SFT run. The data releases and instruction are fixed across evaluation.
+datasets = ["20261217T022017Z-ac00f61", "20261217T033800Z-65f6c37-base-1", "20261217T061151Z-65f6c37-base-2", "20261217T082637Z-65f6c37-base-3"]
+seed = 42
+validation_clips = 10
+frames = 8
+width = 512
+height = 288
+rank = 32
+alpha = 64
+head_width = 1024
+embedding_width = 256
+batch_size = 4
+eval_batch_size = 16
+accumulate = 4
+epochs = 3
+lr = 0.0001
+action_lr = 0.0005
+warmup = 0.05
+clip_norm = 1.0
+log_steps = 10
+prompt = """
+You are driving the ego vehicle. Each frame gives a front camera image and speed in m/s.
+
+Use only observations so far and past actions. Continue your driving assessment across frames.
+
+Establish a clear intention early. Track relevant risks, keep uncertainty when evidence is limited, and revise your plan as soon as new evidence warrants it.
+
+Write exactly 10 English tokens per frame. A thought may span frames. Do not output control values."""

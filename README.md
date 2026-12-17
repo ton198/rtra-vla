@@ -1,6 +1,10 @@
-# RTRA-VLA 数据管线
+# RTRA-VLA
 
-从固定版本的 Bench2Drive Mini 和 Base 获取原始记录，配对专家动作，交由独立 Codex 子代理标注，再导出完整片段。当前模块只做离线数据生产和质量检查。训练、动作归一化、历史窗口与闭环控制由后续模块负责。
+训练入口见 [002 联合监督微调](experiments/002-sft/README.md)，依赖组为 `train`。CPU 标注流程独立运行。
+
+## 数据管线
+
+从固定版本的 Bench2Drive Mini 和 Base 获取原始记录，配对专家动作，交由独立 Codex 子代理标注，再导出完整片段。数据模块只做离线生产和质量检查。训练模块负责动作归一化、历史窗口和离线验证。
 
 **当前生产版本为强化意图版。** 统一使用 [label-driving-clips](.agents/skills/label-driving-clips/SKILL.md) 的英文提示词。Mini 选用运行 `20261217T022017Z-ac00f61` 的 10 段、2,285 帧。此前两版四维标注只用于对照，不能叠加计数。三版比较与局限见[实验记录](experiments/001-data-pipeline/README.md)。
 

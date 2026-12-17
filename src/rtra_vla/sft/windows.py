@@ -1,0 +1,164 @@
+"""Read published clips and assemble aligned CPU batches. The VLM handles embeddings."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+
+import torch
+from PIL import Image
+from torch import Tensor
+from transformers import Qwen3VLProcessor
+
+from rtra_vla.data.export import training_arrays
+from rtra_vla.data.schema import ACTION_ORDER, Layout
+from rtra_vla.data.storage import read
+from rtra_vla.data.tokenization import BUDGET, MODEL, REVISION, SHA256
+
+
+@dataclass(frozen=True)
+class Window:
+    """A contiguous run of up to T frames from one release."""
+
+    clip: str
+    start: int
+    images: list[Path]
+    speeds: list[float]
+    decisions: Tensor  # long [T, K]
+    actions: Tensor  # float32 [T, 4], original control range
+
+
+def split_windows(
+    root: Path, datasets: list[str], frames: int, seed: int, validation_clips: int
+) -> tuple[list[Window], list[Window]]:
+    """Split by seeded clip hash before flattening windows, retaining every tail."""
+    clips = {}
+    pin = {"model": MODEL, "revision": REVISION, "sha256": SHA256, "budget": BUDGET}
+    for version in datasets:
+        folder = Layout(root, version).dataset
+        manifest = {m["clip_id"]: m for m in read(folder / "manifest.jsonl")}
+        for clip in read(folder / "accepted.jsonl"):
+            name = clip["clip_id"]
+            meta = manifest[name]
+            if (
+                name in clips
+                or meta["tokenizer"] != pin
+                or tuple(meta["action_order"]) != ACTION_ORDER
+            ):
+                raise ValueError(
+                    f"Duplicate clip or incompatible release: {version}/{name}"
+                )
+            arrays = training_arrays(clip)
+            ids = [int(f["frame_id"]) for f in clip["frames"]]
+            if not ids or ids != list(range(ids[0], ids[0] + len(ids))):
+                raise ValueError(f"Non-contiguous clip: {name}")
+            clips[name] = []
+            for i in range(0, len(ids), frames):
+                part = slice(i, i + frames)
+                clips[name].append(
+                    Window(
+                        name,
+                        ids[i],
+                        [folder / p for p in arrays["rgb_front"][part]],
+                        arrays["speed_mps"][part].tolist(),
+                        torch.from_numpy(arrays["decision_ids"][part]),
+                        torch.from_numpy(arrays["action"][part]),
+                    )
+                )
+    names = sorted(clips, key=lambda n: sha256(f"{seed}:{n}".encode()).digest())
+    if not 0 < validation_clips < len(names):
+        raise ValueError("Need nonempty train and validation sets")
+    return (
+        [w for n in names[validation_clips:] for w in clips[n]],
+        [w for n in names[:validation_clips] for w in clips[n]],
+    )
+
+
+@dataclass
+class Batch:
+    """Padded CPU sequences. readouts[t] is the position of decision token K."""
+
+    ids: Tensor  # long [B,L]
+    mask: Tensor  # bool [B,L]
+    pixels: Tensor  # float [patches, channels * temporal_patch * patch**2]
+    grid: Tensor  # long [images,3]
+    readouts: list[int]
+    valid: Tensor  # bool [B,T]
+    actions: Tensor  # float [B,T,4]
+    windows: list[Window]
+
+
+class Collator:
+    """Keep the system turn once, with equal-length observation fields across frames."""
+
+    def __init__(
+        self, processor: Qwen3VLProcessor, prompt: str, width: int, height: int
+    ) -> None:
+        """Use the pinned Qwen chat format and reserve one nonvisual ID for action slots."""
+        self.processor = processor
+        self.size = (width, height)
+        self.prefix = self._encode(f"<|im_start|>system\n{prompt}<|im_end|>\n")
+        image = processor.image_processor
+        count = width * height // (image.merge_size * image.patch_size) ** 2
+        self.image_ids = (
+            self._encode("<|im_start|>user\n<|vision_start|>")
+            + [processor.image_token_id] * count
+            + self._encode("<|vision_end|>")
+        )
+        self.end = self._encode("<|im_end|>\n")
+        self.pad = processor.tokenizer.pad_token_id
+
+    def _encode(self, text: str) -> list[int]:
+        """Tokenize formatting and speed only, preserving published decision boundaries."""
+        return self.processor.tokenizer.encode(text, add_special_tokens=False)
+
+    def __call__(self, windows: list[Window]) -> Batch:
+        """Pad only at the tail and keep images in batch-major chronological order."""
+        steps = max(len(w.images) for w in windows)
+        images = []
+        rows = []
+        actions = torch.zeros(len(windows), steps, 4)
+        valid = torch.zeros(len(windows), steps, dtype=torch.bool)
+        readouts = []
+        for i, w in enumerate(windows):
+            row = self.prefix.copy()
+            for t, path in enumerate(w.images):
+                with Image.open(path) as im:
+                    images.append(
+                        im.convert("RGB").resize(self.size, Image.Resampling.BICUBIC)
+                    )
+                row.extend(self.image_ids)
+                row.extend(
+                    self._encode(
+                        f"Speed: {w.speeds[t]:+07.2f} m/s<|im_end|>\n<|im_start|>assistant\n"
+                    )
+                )
+                row.extend(w.decisions[t].tolist())
+                if len(readouts) == t:
+                    readouts.append(len(row) - 1)
+                elif readouts[t] != len(row) - 1:
+                    raise ValueError(f"Unexpected speed field length in {path}")
+                row.append(self.pad)
+                row.extend(self.end)
+                valid[i, t] = True
+                actions[i, t] = w.actions[t]
+            rows.append(torch.tensor(row))
+        ids = torch.nn.utils.rnn.pad_sequence(
+            rows, batch_first=True, padding_value=self.pad
+        )
+        mask = (
+            torch.arange(ids.size(1))[None, :]
+            < torch.tensor([len(row) for row in rows])[:, None]
+        )
+        vision = self.processor.image_processor(
+            images=images, do_resize=False, return_tensors="pt"
+        )
+        return Batch(
+            ids,
+            mask,
+            vision.pixel_values,
+            vision.image_grid_thw,
+            readouts,
+            valid,
+            actions,
+            windows,
+        )
