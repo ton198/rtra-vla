@@ -134,6 +134,9 @@ class DrivingModel(nn.Module):
 
     def hidden(self, x: Inputs, mask: Tensor | None = None) -> Tensor:
         """Replay embedded prefixes causally, returning [B,L,D] on the model device."""
+        # Repeated temporal M-RoPE positions otherwise trigger packed-sequence detection.
+        if mask is None:
+            mask = torch.ones_like(x.images)
         return self.base.model.language_model(
             inputs_embeds=x.embeddings,
             position_ids=x.positions,

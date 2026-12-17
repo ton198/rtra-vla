@@ -143,3 +143,20 @@ def test_schedule() -> None:
     ]:
         with pytest.raises(ValueError):
             replace(config(), **{k: v})
+
+
+def test_multi_patch_replay() -> None:
+    """Repeated temporal image positions must not split the causal attention sequence."""
+    model = tiny_model().eval()
+    b = dense()
+    block = [62, 60, 60, 63, 2] + list(range(3, 13)) + [0]
+    b.ids = torch.tensor([[1] + block * 3] * 2)
+    b.mask = torch.ones_like(b.ids, dtype=torch.bool)
+    b.grid[:, 2] = 4
+    b.pixels = torch.randn(48, 24)
+    b.readouts = [15, 31, 47]
+    cfg = config()
+    data = rollout(model, b, cfg)
+    pred = replay(model, data, slice(None), cfg)
+    sampled = pred.text.gather(-1, data.old.tokens.unsqueeze(-1)).squeeze(-1)
+    torch.testing.assert_close(sampled, data.old.text_logp, atol=1e-5, rtol=1e-5)

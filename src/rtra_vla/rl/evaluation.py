@@ -93,15 +93,16 @@ def compare(
     on_rl = with_tokens(model, x, ends, rl)
     on_sft = with_tokens(model, x, ends, sft)
     before = [r - BUDGET for r in ends]
+    mask = batch.mask.to(x.valid.device)
     predictions = {
         "sft_sft": reference.head(s),
         "rl_rl": model.head(h),
-        "rl_sft": reference.head(reference.hidden(on_rl)[:, ends]),
-        "sft_rl": model.head(model.hidden(on_sft)[:, ends]),
-        "teacher_rl": model.head(model.hidden(x)[:, ends]),
+        "rl_sft": reference.head(reference.hidden(on_rl, mask)[:, ends]),
+        "sft_rl": model.head(model.hidden(on_sft, mask)[:, ends]),
+        "teacher_rl": model.head(model.hidden(x, mask)[:, ends]),
         "rl_hidden_sft_head": reference.head(h),
         "sft_hidden_rl_head": model.head(s),
-        "no_current": model.head(model.hidden(on_rl)[:, before]),
+        "no_current": model.head(model.hidden(on_rl, mask)[:, before]),
         "no_history": model.head(_perturb(model, x, ends, rl, h, generator, True)),
         "shuffled": model.head(_perturb(model, x, ends, rl, h, generator, False)),
     }

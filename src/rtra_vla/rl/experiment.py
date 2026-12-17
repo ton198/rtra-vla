@@ -61,6 +61,8 @@ def _verify_baseline(
 
 def _check_update(stats: dict) -> None:
     """Fail smoke before deployment on missing gradients or an inconsistent initial policy."""
+    if stats["text_logp_cache_mae"] > 0.25 or stats["action_logp_cache_mae"] > 1:
+        raise RuntimeError(f"Cached and replayed policies disagree: {stats}")
     first = stats["epochs"][0]
     if min(first["lora_grad"], first["head_grad"]) <= 0 or any(
         abs(first[key]) > 1e-5
