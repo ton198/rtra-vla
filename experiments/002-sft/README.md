@@ -66,3 +66,13 @@ BEST=$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["best_c
 **同帧对照**　在 2,366 个有历史的帧上，重复上一专家动作的归一化 MAE 为 0.3612。模型降低 3.61%，按帧统计的油门和制动绝对误差下降，转向误差上升。10 段里仅 4 段改善，主要收益来自两段 ParkingCutIn。以基线减模型为正向差值，按片段配对 bootstrap 的 95% 区间为 [−0.0263, 0.0581]。复算时按验证集顺序取 repeat_previous 和 generated_with_history 的 by_clip 差值，用 numpy.random.default_rng(42) 有放回抽取 10,000 组各 10 段，取组均值的 2.5% 和 97.5% 分位。该区间只描述这批选模数据的波动，尚不足以确认稳定提升。
 
 **误差示例**　查看 `artifacts/epoch-3.jsonl` 前 8 行可连读 ParkingCutIn_Town12_Route1311_Weather1 的首窗。第 0 帧标注为 “The lane looks open. I'll start forward.”，模型生成 “The dark car is passing the parked white one.”。专家油门为 1、制动为 0，模型在自行生成推理后预测油门 0.013、制动 0.943，换用标注推理后对应 0.969、0.003。全部窗口首帧按段等权的自主生成 MAE 为 0.4110。验证结果无法分离历史效应与窗口首帧本身的难度。
+
+## 从已完成的训练继续
+
+仅在原计划已经训练完时使用下方扩展参数。加载权重、AdamW 动量与步数、随机状态和历轮选模记录，按累计轮号确定数据顺序。新一段的峰值是原始配置中两个学习率分别乘以 lr-scale。按新增步数重算预热与余弦衰减，保留原划分和每轮全量验证。summary/schedule.json 记录当前阶段，summary/metrics.json 跨阶段选模，旧检查点仍位于原运行目录。若追加阶段中断，按上面的普通恢复命令从最近完整轮恢复，省略两个扩展参数。
+
+```bash
+PREV="$RTRA_HOME/runs/002-sft/20261217T211243Z-b304e2b-s42-train"
+NEXT="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-train"
+"$PYTHON" scripts/sft.py train "$NEXT" --checkpoint "$PREV/checkpoints/epoch-3.pt" --extend-epochs 3 --lr-scale 0.2
+```

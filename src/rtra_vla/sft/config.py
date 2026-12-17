@@ -8,7 +8,7 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class Config:
-    """All adjustable training parameters come from one committed TOML configuration."""
+    """Base settings shared by the initial run and all continuation stages."""
 
     datasets: list[str]
     seed: int
@@ -53,3 +53,18 @@ class Config:
         ):
             raise ValueError("Invalid optimizer settings")
         return cfg
+
+
+@dataclass(frozen=True)
+class Stage:
+    """A cosine schedule with peak rates relative to the original training configuration."""
+
+    epochs: int
+    lr_scale: float
+
+    def __post_init__(self) -> None:
+        """Require an explicit positive duration and finite positive peak multiplier."""
+        if self.epochs <= 0 or not math.isfinite(self.lr_scale) or self.lr_scale <= 0:
+            raise ValueError(
+                "Stage epochs and learning-rate multiplier must be positive"
+            )

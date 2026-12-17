@@ -19,7 +19,7 @@ from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import checksums, save, write_text
 from rtra_vla.data.tokenization import REVISION, SHA256
 
-from .config import Config
+from .config import Config, Stage
 from .evaluation import evaluate
 from .model import DrivingModel
 from .training import fit, restore
@@ -100,7 +100,13 @@ def _check_model(model: DrivingModel, collate: Collator, window: Window) -> None
 
 
 def _execute(
-    root: Path, run: Path, cfg: Config, base: Path, mode: str, checkpoint: Path | None
+    root: Path,
+    run: Path,
+    cfg: Config,
+    base: Path,
+    mode: str,
+    checkpoint: Path | None,
+    extension: Stage | None = None,
 ) -> dict:
     """Keep smoke training, standalone evaluation and full training on one input contract."""
     torch.manual_seed(cfg.seed)
@@ -140,7 +146,9 @@ def _execute(
         _check_model(model, collate, train[0])
         train = [train[0]] * 16
         val = val[:2]
-    result = fit(model, collate, train, val, cfg, run, split, checkpoint, smoke)
+    result = fit(
+        model, collate, train, val, cfg, run, split, checkpoint, smoke, extension
+    )
     return result["history"][result["best_epoch"] - 1]["metrics"]
 
 
@@ -150,7 +158,13 @@ def _utc() -> str:
 
 
 def run_experiment(
-    root: Path, run_id: str, cfg: Config, base: Path, mode: str, checkpoint: Path | None
+    root: Path,
+    run_id: str,
+    cfg: Config,
+    base: Path,
+    mode: str,
+    checkpoint: Path | None,
+    extension: Stage | None = None,
 ) -> None:
     """Exclusively allocate a new run and finalize a checksummed summary even on failure."""
     run = root / "runs" / "002-sft" / Layout(root, run_id).version
@@ -174,6 +188,7 @@ def run_experiment(
         "model": str(base),
         "revision": REVISION,
         "datasets": cfg.datasets,
+        "extension": asdict(extension) if extension else None,
         "source_checkpoint": str(checkpoint) if checkpoint else None,
         "output": str(run),
         "python": platform.python_version(),
@@ -190,7 +205,7 @@ def run_experiment(
         save(summary / "config.json", asdict(cfg))
         save(summary / "run.json", info)
         info["gpu"] = torch.cuda.get_device_name()
-        scores = _execute(root, run, cfg, base, mode, checkpoint)
+        scores = _execute(root, run, cfg, base, mode, checkpoint, extension)
         info["status"] = "success"
         report = (
             f"# {run_id}\n\n{mode} completed on {info['gpu']}. "

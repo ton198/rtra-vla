@@ -13,7 +13,7 @@ from transformers import get_cosine_schedule_with_warmup
 from rtra_vla.data.storage import save
 from rtra_vla.data.tokenization import REVISION
 
-from .config import Config
+from .config import Config, Stage
 from .evaluation import evaluate
 from .model import DrivingModel, losses
 from .windows import Collator, Window
@@ -50,6 +50,8 @@ def _save_checkpoint(
     cfg: Config,
     split: dict,
     history: list[dict],
+    stage: Stage,
+    end_epoch: int,
 ) -> None:
     """Atomically publish one epoch including optimizer, scheduler, history and RNG."""
     state = {
@@ -57,6 +59,8 @@ def _save_checkpoint(
         "config": asdict(cfg),
         "split": split,
         "history": history,
+        "stage": asdict(stage),
+        "end_epoch": end_epoch,
         "weights": {k: p.detach() for k, p in _parameters(model).items()},
         "optimizer": optimizer.state_dict(),
         "scheduler": scheduler.state_dict(),
@@ -111,7 +115,7 @@ def _train_epoch(
         last = (part / n).tolist()
         if first_loss is None:
             first_loss = sum(last)
-        if step == 1 or step % cfg.log_steps == 0 or i == len(loader):
+        if i == cfg.accumulate or step % cfg.log_steps == 0 or i == len(loader):
             logger.info(
                 "step=%d text=%.5f control=%.5f reverse=%.5f grad=%.3f lr=%s fps=%.2f peak_GiB=%.2f",
                 step,
@@ -133,6 +137,28 @@ def _train_epoch(
     }
 
 
+def cosine_schedule(
+    optimizer: torch.optim.Optimizer,
+    updates: int,
+    warmup: float,
+    stage: Stage,
+    peak_lrs: tuple[float, float],
+    saved: dict | None,
+) -> torch.optim.lr_scheduler.LRScheduler:
+    """Reset stale optimizer rates before warmup, or restore the exact next rate on resume."""
+    for group, peak in zip(optimizer.param_groups, peak_lrs, strict=True):
+        group["initial_lr"] = group["lr"] = peak * stage.lr_scale
+    steps = updates * stage.epochs
+    scheduler = get_cosine_schedule_with_warmup(optimizer, round(steps * warmup), steps)
+    if saved is not None:
+        scheduler.load_state_dict(saved)
+        for group, rate in zip(
+            optimizer.param_groups, scheduler.get_last_lr(), strict=True
+        ):
+            group["lr"] = rate
+    return scheduler
+
+
 def fit(
     model: DrivingModel,
     collate: Collator,
@@ -143,6 +169,7 @@ def fit(
     split: dict,
     resume: Path | None,
     smoke: bool,
+    extension: Stage | None = None,
 ) -> dict:
     """Train through the requested epochs or run a single-window memorization check."""
     groups = [
@@ -158,27 +185,57 @@ def fit(
     ]
     optimizer = torch.optim.AdamW(groups, weight_decay=0.01)
     updates = math.ceil(len(train) / (cfg.batch_size * cfg.accumulate))
-    total = updates * cfg.epochs
-    scheduler = get_cosine_schedule_with_warmup(
-        optimizer, round(total * cfg.warmup), total
-    )
+    stage = Stage(cfg.epochs, 1.0)
+    end_epoch = cfg.epochs
     history = []
+    saved = None
     if resume:
         state = restore(resume, model, cfg, split)
         history = state["history"]
+        if history[-1]["train"]["step"] != len(history) * updates:
+            raise ValueError("Inconsistent checkpoint step or training set size")
         optimizer.load_state_dict(state["optimizer"])
-        scheduler.load_state_dict(state["scheduler"])
         torch.set_rng_state(state["cpu_rng"])
         torch.cuda.set_rng_state(state["cuda_rng"])
-        if len(history) >= cfg.epochs:
-            raise ValueError("Training already complete")
+        # Original checkpoints contain a single schedule with no stage metadata.
+        if "stage" in state:
+            stage = Stage(**state["stage"])
+            end_epoch = state["end_epoch"]
+        saved = state["scheduler"]
+    if extension:
+        if len(history) != end_epoch:
+            raise ValueError("An extension requires a completed schedule")
+        stage = extension
+        end_epoch += stage.epochs
+        saved = None
+    if len(history) >= end_epoch:
+        raise ValueError("Training already complete. Specify an extension to continue.")
+    scheduler = cosine_schedule(
+        optimizer, updates, cfg.warmup, stage, (cfg.lr, cfg.action_lr), saved
+    )
+    save(
+        run / "summary" / "schedule.json",
+        {
+            "stage": asdict(stage),
+            "end_epoch": end_epoch,
+            "peak_lrs": scheduler.base_lrs,
+            "start_step": len(history) * updates,
+            "end_step": end_epoch * updates,
+        },
+    )
+    logger.info(
+        "start_step=%d peak_lrs=%s scheduler_step=%d",
+        len(history) * updates,
+        scheduler.base_lrs,
+        scheduler.last_epoch,
+    )
     val_loader = DataLoader(
         validation,
         batch_size=cfg.eval_batch_size,
         collate_fn=collate,
         num_workers=0 if smoke else 2,
     )
-    for epoch in range(len(history) + 1, cfg.epochs + 1):
+    for epoch in range(len(history) + 1, end_epoch + 1):
         loader = DataLoader(
             train,
             batch_size=cfg.batch_size,
@@ -187,7 +244,7 @@ def fit(
             generator=torch.Generator().manual_seed(cfg.seed + epoch),
             num_workers=0 if smoke else 4,
         )
-        logger.info("epoch=%d planned_total_updates=%d", epoch, total)
+        logger.info("epoch=%d planned_total_updates=%d", epoch, end_epoch * updates)
         stats = _train_epoch(
             model, loader, optimizer, scheduler, cfg, (epoch - 1) * updates
         )
@@ -209,7 +266,17 @@ def fit(
                 "checkpoint": str(checkpoint),
             }
         )
-        _save_checkpoint(checkpoint, model, optimizer, scheduler, cfg, split, history)
+        _save_checkpoint(
+            checkpoint,
+            model,
+            optimizer,
+            scheduler,
+            cfg,
+            split,
+            history,
+            stage,
+            end_epoch,
+        )
         if smoke:
             restore(checkpoint, model, cfg, split)
             replay = evaluate(
