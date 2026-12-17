@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from .actions import TCP_COMMIT
+from .actions import TCP_COMMIT, decode
 from .annotation import now
 from .audit import assemble, review, validate_clip
 from .quality import metrics, report
@@ -38,8 +38,11 @@ def training_arrays(clip: dict) -> dict[str, np.ndarray]:
             key != "rgb_front" and not np.isfinite(values).all()
         ):
             raise ValueError(f"{clip['clip_id']}: invalid {key}")
-    if not np.isin(result["action"][:, 3], (0, 1)).all():
-        raise ValueError("Nonbinary reverse command")
+    for frame in frames:
+        if tuple(frame["action"]) != decode(frame["expert_action_index"]):
+            raise ValueError(
+                f"{clip['clip_id']} {frame['frame_id']}: action disagrees with TCP index"
+            )
     return result
 
 
@@ -133,7 +136,16 @@ def _collect(layout: Layout, student: Student) -> tuple[list[dict], list[dict], 
         state["rewritten_frames"] = len(
             {r["frame_id"] for r in read(task / "retries.jsonl")}
         )
-        usage_path = layout.run / "artifacts/usage" / f"{name}.json"
+        origin = task / "source.json"
+        label_source = (
+            json.loads(origin.read_text())["run_id"]
+            if origin.exists()
+            else layout.version
+        )
+        state["label_source_run"] = label_source
+        usage_path = (
+            Layout(layout.root, label_source).run / "artifacts/usage" / f"{name}.json"
+        )
         state["codex_usage"] = (
             json.loads(usage_path.read_text()) if usage_path.exists() else None
         )
@@ -141,10 +153,19 @@ def _collect(layout: Layout, student: Student) -> tuple[list[dict], list[dict], 
         clips.append(clip)
         meta.update(status="accepted", annotation=state)
         per_clip[name] = metrics([clip], [state]) | {
+            "label_source_run": label_source,
+            "reused": label_source != layout.version,
             "control_differences": len(meta["control_differences"]),
             "excluded": meta["excluded"],
         }
     total = metrics(clips, times)
+    fresh = [
+        (clip, t)
+        for clip, t in zip(clips, times, strict=True)
+        if t["label_source_run"] == layout.version
+    ]
+    current = metrics([clip for clip, _ in fresh], [t for _, t in fresh])
+    total["reused_frames"] = total["frames"] - current["frames"]
     total["excluded_boundary_records"] = sum(
         len(m.get("excluded", [])) for m in manifest
     )
@@ -158,7 +179,16 @@ def _collect(layout: Layout, student: Student) -> tuple[list[dict], list[dict], 
         m["control_differences"] for m in per_clip.values()
     )
     rejected = [m for m in manifest if m["status"] == "rejected"]
-    return clips, manifest, {"total": total, "clips": per_clip, "rejected": rejected}
+    return (
+        clips,
+        manifest,
+        {
+            "total": total,
+            "current_run": current,
+            "clips": per_clip,
+            "rejected": rejected,
+        },
+    )
 
 
 def export(layout: Layout, student: Student) -> dict:

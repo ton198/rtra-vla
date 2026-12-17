@@ -214,15 +214,14 @@ def test_reverse(tmp_path: Path) -> None:
     )["action"][:, 3].tolist() == [1.0, 1.0, 1.0]
 
 
-@pytest.fixture
-def publication(tmp_path: Path, student: Student) -> Layout:
-    """Stage a tiny complete task and explicitly rejected remainder for offline export."""
+def _stage_release(tmp_path: Path, mode: str) -> Layout:
+    """Build a Mini manifest with one tiny prepared archive and nine explicit rejections."""
     run = Layout(tmp_path, "test-run")
     summary = run.run / "summary"
     summary.mkdir(parents=True)
     save(summary / "run.json", {"status": "running", "run_id": run.version})
     archive_path = tmp_path / "sample.tar.gz"
-    archive(archive_path, "")
+    archive(archive_path, mode)
     clip, details = prepare_clip(archive_path, run.processed / "images", "sample")
     pilot = asdict(clip)
     pilot["clip_id"] = FIRST
@@ -245,6 +244,13 @@ def publication(tmp_path: Path, student: Student) -> Layout:
             row.update(status="rejected", reason="fixture")
         manifest.append(row)
     lines(run.processed / "manifest.jsonl", manifest)
+    return run
+
+
+@pytest.fixture
+def publication(tmp_path: Path, student: Student) -> Layout:
+    """Stage a tiny complete task and explicitly rejected remainder for offline export."""
+    run = _stage_release(tmp_path, "")
     create_tasks(run, Settings(10, 2, 3))
     task = run.tasks / FIRST
     process(task, student, response((0, 10), (1, 9)))
@@ -360,3 +366,62 @@ def test_resume_from_journal(layout: Layout, student: Student) -> None:
     restored = process(task, student)
     assert restored["requested"] == ["00002"]
     assert len(read(task / "labels.jsonl")) == 2
+
+
+@pytest.mark.parametrize("action", [[0, 0, 1], [0, 0, 1, 0.5], [0, 0, 1, 1]])
+def test_training_action_contract(action: list[float]) -> None:
+    """Reject legacy shapes, fractional gear flags and inconsistent expert commands."""
+    frame = {
+        "frame_id": "00000",
+        "speed_mps": 1.0,
+        "expert_action_index": 0,
+        "rgb_front": "frame.jpg",
+        "decision_ids": [0] * 10,
+        "action": action,
+    }
+    with pytest.raises(ValueError):
+        training_arrays({"clip_id": "sample", "frames": [frame]})
+
+
+def test_reuse_accounting(publication: Layout, student: Student) -> None:
+    """Retain original annotation lineage while excluding reused labels from new work."""
+    save(publication.tasks / FIRST / "source.json", {"run_id": "old"})
+    total = export(publication, student)
+    assert total["reused_frames"] == 3
+    stats = json.loads((publication.run / "summary/metrics.json").read_text())
+    assert stats["current_run"]["frames"] == 0
+    assert stats["clips"][FIRST]["reused"]
+    assert (
+        read(publication.dataset / "manifest.jsonl")[0]["annotation"][
+            "label_source_run"
+        ]
+        == "old"
+    )
+
+
+def test_old_action_manifest(publication: Layout, student: Student) -> None:
+    """Require re-preparation rather than silently mixing three- and four-channel data."""
+    path = publication.processed / "manifest.jsonl"
+    records = read(path)
+    records[0]["action_order"].pop()
+    lines(path, records)
+    with pytest.raises(ValueError, match="provenance"):
+        export(publication, student)
+
+
+def test_reverse_terminal_clip(tmp_path: Path, student: Student) -> None:
+    """Exercise reverse requests through contact sheet, task, export and reload."""
+    run = _stage_release(tmp_path, "reverse")
+    create_tasks(run, Settings(10, 16, 3))
+    task = run.tasks / FIRST
+    table = (task / "overview/000.txt").read_text().splitlines()
+    assert table[0].endswith("steer throttle brake reverse")
+    assert table[1].endswith("-0.5 0.5 0.0 1.0")
+    process(task, student, response((0, 10), (1, 10), (2, 10)))
+    total = export(run, student)
+    assert total["reverse_indices"] == 3
+    assert total["controls"]["reverse"] == {1.0: 3}
+    arrays = training_arrays(read(run.dataset / "accepted.jsonl")[0])
+    np.testing.assert_array_equal(
+        arrays["action"], np.array([[-0.5, 0.5, 0, 1]] * 3, dtype=np.float32)
+    )

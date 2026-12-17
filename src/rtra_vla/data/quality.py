@@ -64,8 +64,14 @@ def _distribution(counts: dict) -> str:
 def report(summary: Path, stats: dict) -> str:
     """Include relative links to checked image samples and optional coordinator observations."""
     total = stats["total"]
+    current = stats["current_run"]
+    current_wall = (
+        f"{current['annotation_wall_s']:.1f} 秒" if current["clips"] else "无新增任务"
+    )
     rows = [
         "# Bench2Drive Mini 数据质量报告",
+        "",
+        f"本轮新标注 {current['frames']} 帧，复用 {total['reused_frames']} 帧。表中 ＊ 号标识原样复用的片段，其耗时和用量来自原运行。",
         "",
         f"交付 {total['clips']} 段，共 {total['frames']} 帧、{total['decision_tokens']} 个 Student token。隔离 {len(stats['rejected'])} 段。",
         "",
@@ -77,6 +83,8 @@ def report(summary: Path, stats: dict) -> str:
     for name, m in [*stats["clips"].items(), ("合计", total)]:
         if not m["frames"]:
             continue
+        if m.get("reused"):
+            name += " ＊"
         rate = (
             "无相邻帧"
             if m["adjacent_repeat_rate"] is None
@@ -88,7 +96,7 @@ def report(summary: Path, stats: dict) -> str:
     rows.extend(
         [
             "",
-            f"各段标注累计 {total['teacher_seconds']:.1f} 秒。合计墙钟时间从首段开始到末段结束，包含检查和调度间隔。",
+            f"各段标注累计 {total['teacher_seconds']:.1f} 秒。合计墙钟时间跨越所有来源运行，包含运行间隔。本轮新增标注累计 {current['teacher_seconds']:.1f} 秒，墙钟时间 {current_wall}。",
             "",
             "首轮指首次正式提交，预检不计入。返工率按至少重写一次的帧计算。重复率按段内相邻文本完全相同的对数除以段内相邻对总数计算。动作索引、四个控制维度的计数及逐段统计见 [metrics.json](metrics.json)。",
             "",
@@ -98,6 +106,8 @@ def report(summary: Path, stats: dict) -> str:
             "",
         ]
     )
+    if not stats["rejected"]:
+        rows.append("全部片段通过，无隔离。")
     rows.extend(f"- {r['clip_id']} {r['reason']}" for r in stats["rejected"])
     rows.extend(
         [
@@ -111,6 +121,8 @@ def report(summary: Path, stats: dict) -> str:
         ]
     )
     for name, m in [*stats["clips"].items(), ("合计", total)]:
+        if m.get("reused"):
+            name += " ＊"
         usage = m["codex_usage"]
         if usage:
             rows.append(
@@ -118,6 +130,11 @@ def report(summary: Path, stats: dict) -> str:
             )
         else:
             rows.append(f"|{name}|未知|未知|未知|未知|")
+    if current["codex_usage"]:
+        usage = current["codex_usage"]
+        rows.append(
+            f"|本轮新增|{usage['input_tokens']:,}|{usage['cached_input_tokens']:,}|{usage['output_tokens']:,}|{usage['total_tokens']:,}|"
+        )
     rows.extend(["", "## 已交付片段的边界排除", ""])
     for name, m in stats["clips"].items():
         rows.append(

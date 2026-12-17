@@ -62,7 +62,9 @@ for clip in read(dataset / "accepted.jsonl"):
     first_image = dataset / arrays["rgb_front"][0]
 ```
 
-CPU 数组按 T 帧排列。图像路径和车速分别为 [T] 字符串及 float32，专家索引为 [T] int64，决策 ID 为 [T, 10] int64，原始 [steer, throttle, brake] 为 [T, 3] float32。使用已保存的 ID。训练时每帧依次写入图像和速度、十个决策 token、一个专家动作嵌入。当前动作和索引都不能作为当前观测。以同帧 expert_assessment 的 arr_0[-1] 为准。固定 [TCP 表](https://github.com/Thinklab-SJTU/Bench2DriveZoo/blob/8a08b07883f10b7d83f6bf5dd475bda91a91c50a/tools/gen_tcp_data.py#L67-L110) 中 30 到 38 带倒挡标志，三维接口无法无损表示，整段隔离。
+CPU 数组按 T 帧排列。图像路径和车速分别为 [T] 字符串及 float32，专家索引为 [T] int64，决策 ID 为 [T, 10] int64，原始 [steer, throttle, brake, reverse] 为 [T, 4] float32。使用已保存的 ID。训练时每帧依次写入图像和速度、十个决策 token、一个专家动作嵌入。当前动作和索引都不能作为当前观测。以同帧 expert_assessment 的 arr_0[-1] 为准。固定 [TCP 表](https://github.com/Thinklab-SJTU/Bench2DriveZoo/blob/8a08b07883f10b7d83f6bf5dd475bda91a91c50a/tools/gen_tcp_data.py#L67-L110) 中索引 30 至 38 的 reverse 为 1，其余为 0。该字段表示请求倒挡，不能从速度符号反推。前三维做连续监督，第四维做二分类监督。
+
+旧三维数据可在提交 `3d759d7` 复现。四维管线要求新建数据版本，按原始专家索引重新解码，不在旧向量上盲目补零。仅对原始图片、帧号、车速、专家索引和前三维均相同且第四维全为 0 的旧片段，允许在新任务尚未标注时运行 `uv run experiments/001-data-pipeline/reuse_labels.py OLD_RUN_ID NEW_RUN_ID`。新导出的 manifest 含每段标签来源，metrics.json 的 current_run 单列本次新标注用量。
 
 ## 验证
 
