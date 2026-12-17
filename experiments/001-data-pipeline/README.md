@@ -14,7 +14,7 @@
 在新运行目录执行以下命令。指定独立子代理执行每段真实视觉标注，每段先通读所有联系表和动作，再逐批复看、预检并提交。先验收 HardBreakRoute，再并行标注其余可表示片段。检查报告在新运行中的样例并独立填写 review.md。重新标注可能得到不同的英文表述。验证既有发布版本使用下方校验命令即可。
 
 ```bash
-export RTRA_HOME="${RTRA_HOME:-$HOME/rtra-vla-artifacts}"
+export RTRA_HOME="${RTRA_HOME:-$(cd .. && pwd)/rtra-vla-artifacts}"
 uv sync --locked
 uv run scripts/download_mini.py
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)"
@@ -75,7 +75,7 @@ ID=20261216T225818Z-aea3f7d
 - `check_reverse.py` 从新版本的标准化帧和控制差异记录中输出倒挡请求与当前、下一帧实际控制标记的对照表。下一帧信息只用于离线检查。
 
 ```bash
-export RTRA_HOME="${RTRA_HOME:-$HOME/rtra-vla-artifacts}"
+export RTRA_HOME="${RTRA_HOME:-$(cd .. && pwd)/rtra-vla-artifacts}"
 uv sync --locked
 uv run scripts/download_mini.py
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)"

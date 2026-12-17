@@ -65,11 +65,15 @@ def settings() -> Settings:
 
 
 def home() -> Path:
-    """Resolve the persistent storage root outside the checkout."""
+    """Default to a sibling of this checkout, independent of the caller's directory."""
+    checkout = Path(__file__).resolve().parents[3]
+    configured = os.environ.get("RTRA_HOME")
     root = (
-        Path(os.environ.get("RTRA_HOME", "~/rtra-vla-artifacts")).expanduser().resolve()
-    )
-    if root.is_relative_to(Path.cwd()):
+        Path(configured).expanduser()
+        if configured
+        else checkout.parent / "rtra-vla-artifacts"
+    ).resolve()
+    if root.is_relative_to(checkout):
         raise ValueError("RTRA_HOME must be outside the repository")
     return root
 

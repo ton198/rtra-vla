@@ -425,3 +425,16 @@ def test_reverse_terminal_clip(tmp_path: Path, student: Student) -> None:
     np.testing.assert_array_equal(
         arrays["action"], np.array([[-0.5, 0.5, 0, 1]] * 3, dtype=np.float32)
     )
+
+
+def test_artifact_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Resolve the checkout sibling from other directories and honor explicit overrides."""
+    checkout = Path(__file__).resolve().parents[2]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("RTRA_HOME", raising=False)
+    assert home() == checkout.parent / "rtra-vla-artifacts"
+    monkeypatch.setenv("RTRA_HOME", str(tmp_path / "custom"))
+    assert home() == tmp_path / "custom"
+    monkeypatch.setenv("RTRA_HOME", str(checkout / "outputs"))
+    with pytest.raises(ValueError, match="outside the repository"):
+        home()

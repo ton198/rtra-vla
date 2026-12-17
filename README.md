@@ -4,10 +4,10 @@
 
 ## 本地运行
 
-使用 Linux、Git、curl、uv、sha256sum，在仓库根目录运行。默认持久化目录为 `~/rtra-vla-artifacts`，可用 `RTRA_HOME` 指向其他工作树外目录。只需 CPU。首次运行下载约 2.81 GB 的压缩包与一个 tokenizer 文件。正式运行前确认使用已提交的代码。
+使用 Linux、Git、curl、uv、sha256sum，在仓库根目录运行。默认持久化目录与仓库平级，路径为 `../rtra-vla-artifacts`，可用 `RTRA_HOME` 指向其他工作树外目录。只需 CPU。首次运行下载约 2.81 GB 的压缩包与一个 tokenizer 文件。正式运行前确认使用已提交的代码。
 
 ```bash
-export RTRA_HOME="${RTRA_HOME:-$HOME/rtra-vla-artifacts}"
+export RTRA_HOME="${RTRA_HOME:-$(cd .. && pwd)/rtra-vla-artifacts}"
 uv sync --locked
 uv run --locked python -c 'import rtra_vla; print(rtra_vla.__file__)'
 uv run --locked scripts/download_mini.py
