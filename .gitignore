@@ -1,0 +1,37 @@
+# Local Python environments and tools
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+
+# Fallback for accidental local outputs. Use RTRA_HOME for actual runs.
+/data/
+/datasets/
+/artifacts/
+/runs/
+/outputs/
+/checkpoints/
+/logs/
+/cache/
+.cache/
+wandb/
+mlruns/
+lightning_logs/
+*.log
+*.ckpt
+*.pt
+*.pth
+*.safetensors
