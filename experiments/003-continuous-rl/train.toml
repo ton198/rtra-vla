@@ -1,0 +1,21 @@
+# Shared RL parameters. The CLI selects the discount for each arm.
+sft_checkpoint = "runs/002-sft/20261217T211243Z-b304e2b-s42-train/checkpoints/epoch-3.pt"
+sft_sha256 = "eb4167b39f535ad680f0a7da1f658b2d004ee1ec2e7e4f1e5f94f792c619272d"
+sigma = [0.10, 0.20, 0.20]
+reverse_cost = 0.1
+trajectories = 8
+candidates = 4
+temperature = 0.8
+top_p = 1.0
+clip = 0.2
+epsilon = 1e-6
+lr = 5e-6
+action_lr = 2e-5
+action_weight = 1.0
+text_kl = 0.02
+action_kl = 0.01
+windows = 8
+microbatch = 4
+epochs = 2
+batches = 100
+validate_every = 25

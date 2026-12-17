@@ -5,6 +5,8 @@ import os
 import platform
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +30,7 @@ from .windows import Collator, Window, split_windows
 logger = logging.getLogger(__name__)
 
 
-def _load(path: Path, cfg: Config) -> tuple[DrivingModel, Collator]:
+def load_model(path: Path, cfg: Config) -> tuple[DrivingModel, Collator]:
     """Load the local snapshot only and exclude all reserved and unassigned vocabulary IDs."""
     if (
         sha256(path / "model.safetensors")
@@ -58,7 +60,7 @@ def _load(path: Path, cfg: Config) -> tuple[DrivingModel, Collator]:
 
 
 @torch.no_grad()
-def _check_model(model: DrivingModel, collate: Collator, window: Window) -> None:
+def check_model(model: DrivingModel, collate: Collator, window: Window) -> None:
     """Probe real-weight causal isolation, numerical scale and self-generated replay."""
     model.eval()
     b = collate([window])
@@ -99,6 +101,21 @@ def _check_model(model: DrivingModel, collate: Collator, window: Window) -> None
             )
 
 
+def load_windows(root: Path, cfg: Config) -> tuple[list[Window], list[Window], dict]:
+    """Resolve the SFT split and release fingerprints used by checkpoint validation."""
+    train, val = split_windows(
+        root, cfg.datasets, cfg.frames, cfg.seed, cfg.validation_clips
+    )
+    split = {
+        "train": sorted({w.clip for w in train}),
+        "validation": sorted({w.clip for w in val}),
+        "checksums": {
+            v: sha256(Layout(root, v).dataset / "SHA256SUMS") for v in cfg.datasets
+        },
+    }
+    return train, val, split
+
+
 def _execute(
     root: Path,
     run: Path,
@@ -110,16 +127,7 @@ def _execute(
 ) -> dict:
     """Keep smoke training, standalone evaluation and full training on one input contract."""
     torch.manual_seed(cfg.seed)
-    train, val = split_windows(
-        root, cfg.datasets, cfg.frames, cfg.seed, cfg.validation_clips
-    )
-    split = {
-        "train": sorted({w.clip for w in train}),
-        "validation": sorted({w.clip for w in val}),
-        "checksums": {
-            v: sha256(Layout(root, v).dataset / "SHA256SUMS") for v in cfg.datasets
-        },
-    }
+    train, val, split = load_windows(root, cfg)
     save(run / "summary" / "split.json", split)
     logger.info(
         "train=%d windows/%d frames validation=%d windows/%d frames",
@@ -128,7 +136,7 @@ def _execute(
         len(val),
         sum(len(w.images) for w in val),
     )
-    model, collate = _load(base, cfg)
+    model, collate = load_model(base, cfg)
     if mode == "evaluate":
         restore(checkpoint, model, cfg, split)
         scores = evaluate(
@@ -143,7 +151,7 @@ def _execute(
         return scores
     smoke = mode == "smoke"
     if smoke:
-        _check_model(model, collate, train[0])
+        check_model(model, collate, train[0])
         train = [train[0]] * 16
         val = val[:2]
     result = fit(
@@ -157,19 +165,18 @@ def _utc() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def run_experiment(
-    root: Path,
-    run_id: str,
+@contextmanager
+def archive(
+    run: Path,
     cfg: Config,
+    settings: dict,
     base: Path,
     mode: str,
     checkpoint: Path | None,
-    extension: Stage | None = None,
-) -> None:
-    """Exclusively allocate a new run and finalize a checksummed summary even on failure."""
-    run = root / "runs" / "002-sft" / Layout(root, run_id).version
-    if mode == "smoke":
-        cfg = replace(cfg, batch_size=1, accumulate=1, epochs=1, log_steps=1)
+    metadata: dict,
+) -> Iterator[dict]:
+    """Allocate an exclusive run, then archive supplied evaluation scores or failure details."""
+    run_id = run.name
     summary = run / "summary"
     run.mkdir(parents=True, exist_ok=False)
     for folder in (summary, run / "logs", run / "artifacts", run / "checkpoints"):
@@ -188,7 +195,7 @@ def run_experiment(
         "model": str(base),
         "revision": REVISION,
         "datasets": cfg.datasets,
-        "extension": asdict(extension) if extension else None,
+        **metadata,
         "source_checkpoint": str(checkpoint) if checkpoint else None,
         "output": str(run),
         "python": platform.python_version(),
@@ -202,10 +209,12 @@ def run_experiment(
             ["git", "rev-parse", "HEAD"], text=True
         ).strip()
         info["lock_sha256"] = sha256(Path("uv.lock"))
-        save(summary / "config.json", asdict(cfg))
+        save(summary / "config.json", settings)
         save(summary / "run.json", info)
         info["gpu"] = torch.cuda.get_device_name()
-        scores = _execute(root, run, cfg, base, mode, checkpoint, extension)
+        ledger = {}
+        yield ledger
+        scores = ledger["scores"]
         info["status"] = "success"
         report = (
             f"# {run_id}\n\n{mode} completed on {info['gpu']}. "
@@ -213,7 +222,7 @@ def run_experiment(
             f"teacher-forced {scores['teacher']['normalized_mae']:.6f}. "
             f"Evaluated {scores['generated']['frames']} frames. "
             "Offline replay uses expert action history. It does not measure closed-loop driving.\n"
-        )
+        ) + ledger.get("report", "")
     except BaseException as error:
         info["status"] = (
             "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
@@ -228,3 +237,29 @@ def run_experiment(
         checksums(summary)
         logging.getLogger("rtra_vla").removeHandler(handler)
         handler.close()
+
+
+def run_experiment(
+    root: Path,
+    run_id: str,
+    cfg: Config,
+    base: Path,
+    mode: str,
+    checkpoint: Path | None,
+    extension: Stage | None = None,
+) -> None:
+    """Exclusively allocate a new run and finalize a checksummed summary even on failure."""
+    run = root / "runs" / "002-sft" / Layout(root, run_id).version
+    if mode == "smoke":
+        cfg = replace(cfg, batch_size=1, accumulate=1, epochs=1, log_steps=1)
+    with archive(
+        run,
+        cfg,
+        asdict(cfg),
+        base,
+        mode,
+        checkpoint,
+        {"extension": asdict(extension) if extension else None},
+    ) as ledger:
+        scores = _execute(root, run, cfg, base, mode, checkpoint, extension)
+        ledger["scores"] = scores

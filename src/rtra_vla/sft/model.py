@@ -1,5 +1,6 @@
 """Qwen3-VL causal driving model. Window construction and optimizer policy live outside."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
@@ -50,7 +51,7 @@ def losses(pred: Prediction, targets: Tensor) -> Tensor:
 
 
 @dataclass
-class _Inputs:
+class Inputs:
     """Embedded batch with the original native vision stack and rotary positions."""
 
     embeddings: Tensor
@@ -114,7 +115,7 @@ class DrivingModel(nn.Module):
         """Project raw float32 [B,T,4] to one continuous [B,T,D] position per action."""
         return self.action_type + self.project(normalized(actions))
 
-    def _inputs(self, batch: Batch) -> _Inputs:
+    def prepare(self, batch: Batch) -> Inputs:
         """Compute M-RoPE before substituting continuous actions and native image features."""
         model = self.base.model
         device = self.action_type.device
@@ -129,20 +130,24 @@ class DrivingModel(nn.Module):
         emb[:, [r + 1 for r in batch.readouts]] = self.action_embedding(
             batch.actions.to(device)
         ).to(emb.dtype)
-        return _Inputs(emb, pos.to(device), images, deep, batch.valid.to(device))
+        return Inputs(emb, pos.to(device), images, deep, batch.valid.to(device))
 
-    def forward(self, batch: Batch) -> Prediction:
-        """Use h0..h9 for next-token CE, h10 for the action, excluding tail padding."""
-        x = self._inputs(batch)
-        device = x.embeddings.device
-        hidden = self.base.model.language_model(
+    def hidden(self, x: Inputs, mask: Tensor | None = None) -> Tensor:
+        """Replay embedded prefixes causally, returning [B,L,D] on the model device."""
+        return self.base.model.language_model(
             inputs_embeds=x.embeddings,
             position_ids=x.positions,
-            attention_mask=batch.mask.to(device),
+            attention_mask=mask,
             visual_pos_masks=x.images,
             deepstack_visual_embeds=x.deep,
             use_cache=False,
         ).last_hidden_state
+
+    def forward(self, batch: Batch) -> Prediction:
+        """Use h0..h9 for next-token CE, h10 for the action, excluding tail padding."""
+        x = self.prepare(batch)
+        device = x.embeddings.device
+        hidden = self.hidden(x, batch.mask.to(device))
         read = torch.tensor(batch.readouts, device=device)
         prev = read[:, None] - torch.arange(BUDGET, 0, -1, device=device)
         logits = self.base.lm_head(hidden[:, prev][x.valid])
@@ -155,14 +160,26 @@ class DrivingModel(nn.Module):
     @torch.no_grad()
     def generate(self, batch: Batch) -> Prediction:
         """Greedily process exactly K new tokens per frame, retaining generated history and expert actions."""
-        x = self._inputs(batch)
+        x = self.prepare(batch)
+        tokens, states = self.decode(x, batch.readouts)
+        raw = torch.stack([self.head(h) for h in states.unbind(1)], 1)
+        return Prediction(tokens[x.valid], raw[x.valid], None)
+
+    @torch.no_grad()
+    def decode(
+        self,
+        x: Inputs,
+        readouts: list[int],
+        choose: Callable[[Tensor], Tensor] | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        """Return [B,T,K] IDs and [B,T,D] hK. Choose maps masked [B,V] logits to [B,1] IDs."""
         cache = None
         start = 0
         tokens = []
-        actions = []
+        states = []
         # Each native DeepStack row corresponds to one flattened image position.
         columns = x.images.nonzero()[:, 1]
-        for end in batch.readouts:
+        for end in readouts:
             stop = end - BUDGET + 1
             selected = (columns >= start) & (columns < stop)
             out = self.base.model.language_model(
@@ -177,7 +194,11 @@ class DrivingModel(nn.Module):
             for j in range(stop, end + 1):
                 logits = self.base.lm_head(out.last_hidden_state[:, -1])
                 logits.index_fill_(-1, self.forbidden, float("-inf"))
-                token = logits.argmax(-1, keepdim=True)
+                token = (
+                    logits.argmax(-1, keepdim=True)
+                    if choose is None
+                    else choose(logits)
+                )
                 generated.append(token)
                 out = self.base.model.language_model(
                     input_ids=token,
@@ -186,9 +207,7 @@ class DrivingModel(nn.Module):
                     use_cache=True,
                 )
             tokens.append(torch.cat(generated, dim=1))
-            actions.append(self.head(out.last_hidden_state[:, -1]))
+            states.append(out.last_hidden_state[:, -1].clone())
             cache = out.past_key_values
             start = end + 1
-        return Prediction(
-            torch.stack(tokens, 1)[x.valid], torch.stack(actions, 1)[x.valid], None
-        )
+        return torch.stack(tokens, 1), torch.stack(states, 1)
