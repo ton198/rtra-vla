@@ -10,7 +10,7 @@ train_scenes = [0, 6, 46, 50, 56, 68]
 validation_scenes = [74, 76, 88, 14]
 
 [course]
-launch_mps = 3.0
+launch_mps = 4.5
 target_mps = 5.0
 max_speed_mps = 6.5
 max_mean_offset_m = 0.35
