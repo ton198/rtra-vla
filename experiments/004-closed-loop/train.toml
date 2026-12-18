@@ -1,0 +1,11 @@
+# First CARLA pilot. Inherit model dimensions, prompt, optimizer and sampling scales from 003-A.
+source = "runs/003-continuous-rl/20261217T230630Z-05116b4-s42-A/checkpoints/batch-100.pt"
+sha256 = "09a6b5abb483c21c0058b78417ebfd77092230da2a50e58167d1f9047dd50822"
+map_name = "Town03"
+dt = 0.1
+timeout = 30.0
+gamma = 0.95
+trajectories = 4
+horizon = 16
+train_scenes = [0, 3, 4, 7, 8, 11]
+validation_scenes = [12, 13, 14, 15]

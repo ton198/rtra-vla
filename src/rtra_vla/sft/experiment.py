@@ -214,15 +214,18 @@ def archive(
         info["gpu"] = torch.cuda.get_device_name()
         ledger = {}
         yield ledger
-        scores = ledger["scores"]
+        if "scores" in ledger:
+            scores = ledger["scores"]
+            report = (
+                f"# {run_id}\n\n{mode} completed on {info['gpu']}. "
+                f"Generated normalized clip MAE {scores['generated']['normalized_mae']:.6f}, "
+                f"teacher-forced {scores['teacher']['normalized_mae']:.6f}. "
+                f"Evaluated {scores['generated']['frames']} frames. "
+                "Offline replay uses expert action history. It does not measure closed-loop driving.\n"
+            ) + ledger.get("report", "")
+        else:
+            report = ledger["report"]
         info["status"] = "success"
-        report = (
-            f"# {run_id}\n\n{mode} completed on {info['gpu']}. "
-            f"Generated normalized clip MAE {scores['generated']['normalized_mae']:.6f}, "
-            f"teacher-forced {scores['teacher']['normalized_mae']:.6f}. "
-            f"Evaluated {scores['generated']['frames']} frames. "
-            "Offline replay uses expert action history. It does not measure closed-loop driving.\n"
-        ) + ledger.get("report", "")
     except BaseException as error:
         info["status"] = (
             "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"

@@ -55,6 +55,24 @@ def with_tokens(
 
 
 @torch.no_grad()
+def sample_tokens(
+    model: DrivingModel, x: Inputs, readouts: list[int], temperature: float
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Sample [N,T,K] tokens and log probabilities with their [N,T,D] final states."""
+    logs = []
+
+    def choose(logits: Tensor) -> Tensor:
+        """Sample from the entire allowed vocabulary using independent exponential races."""
+        lp = text_log_probs(logits, temperature)
+        ids = (lp - torch.empty_like(lp).exponential_().log()).argmax(-1, keepdim=True)
+        logs.append(lp.gather(-1, ids))
+        return ids
+
+    ids, hidden = model.decode(x, readouts, choose)
+    return ids, hidden, torch.cat(logs, -1).reshape_as(ids)
+
+
+@torch.no_grad()
 def rollout(model: DrivingModel, batch: Batch, cfg: Settings) -> Rollout:
     """Encode each window once and feed back only its recorded actions after each hK."""
     if not batch.valid.all():
@@ -63,16 +81,9 @@ def rollout(model: DrivingModel, batch: Batch, cfg: Settings) -> Rollout:
     n = len(x.valid)
     g = cfg.trajectories
     idx = torch.arange(n, device=x.valid.device).repeat_interleave(g)
-    logs = []
-
-    def choose(logits: Tensor) -> Tensor:
-        """Sample from the entire allowed vocabulary using independent exponential races."""
-        lp = text_log_probs(logits, cfg.temperature)
-        ids = (lp - torch.empty_like(lp).exponential_().log()).argmax(-1, keepdim=True)
-        logs.append(lp.gather(-1, ids))
-        return ids
-
-    ids, hidden = model.decode(branch(x, idx), batch.readouts, choose)
+    ids, hidden, logp = sample_tokens(
+        model, branch(x, idx), batch.readouts, cfg.temperature
+    )
     policy = ActionPolicy(model.head(hidden), cfg.sigma)
     samples = policy.sample(cfg.candidates)
     scores = rewards(
@@ -80,9 +91,7 @@ def rollout(model: DrivingModel, batch: Batch, cfg: Settings) -> Rollout:
         batch.actions.to(ids.device),
         cfg.reverse_cost,
     )
-    old = Behavior(
-        ids, samples.latent, torch.cat(logs, -1).reshape_as(ids), samples.logp
-    )
+    old = Behavior(ids, samples.latent, logp, samples.logp)
     return Rollout(
         x,
         batch.readouts,

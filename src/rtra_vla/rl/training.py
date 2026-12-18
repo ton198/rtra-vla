@@ -3,6 +3,7 @@
 import logging
 import random
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,18 +14,23 @@ from rtra_vla.sft.model import DrivingModel
 from rtra_vla.sft.windows import Batch
 
 from .config import Settings
-from .objective import Behavior, Distribution, objective
+from .objective import Advantages, Behavior, Distribution, objective
 from .policy import ActionPolicy
 from .rollout import Rollout, replay, rollout
 
 logger = logging.getLogger(__name__)
 
 
-def configure(model: DrivingModel, cfg: Settings) -> torch.optim.AdamW:
-    """Freeze writeback in place and optimize only SFT adapters and the full action head."""
+def freeze_writeback(model: DrivingModel) -> None:
+    """Keep action history and the behavior of frozen layers fixed during RL."""
     model.eval()
     model.project.requires_grad_(False)
     model.action_type.requires_grad_(False)
+
+
+def configure(model: DrivingModel, cfg: Settings) -> torch.optim.AdamW:
+    """Optimize only SFT adapters and the full action head."""
+    freeze_writeback(model)
     adapters = [p for name, p in model.base.named_parameters() if "lora_" in name]
     if not adapters or {id(p) for p in adapters} != {
         id(p) for p in model.base.parameters() if p.requires_grad
@@ -87,7 +93,8 @@ def _epoch(
     model: DrivingModel,
     reference: DrivingModel,
     optimizer: torch.optim.AdamW,
-    data: Rollout,
+    predict: Callable[[DrivingModel, slice], Distribution],
+    adv: Advantages,
     old: Behavior,
     cfg: Settings,
     clip_norm: float,
@@ -102,11 +109,11 @@ def _epoch(
             old.tokens.device.type, dtype=torch.bfloat16, enabled=old.tokens.is_cuda
         ):
             with torch.no_grad():
-                ref = replay(reference, data, rows, cfg)
-            current = replay(model, data, rows, cfg)
+                ref = predict(reference, rows)
+            current = predict(model, rows)
             if first:
                 _anchor(old, rows, current, cfg)
-            loss, stats = objective(current, ref, old, data.adv, rows, cfg)
+            loss, stats = objective(current, ref, old, adv, rows, cfg)
         loss.backward()
         total += stats
         del current, ref, loss
@@ -134,6 +141,33 @@ def _epoch(
     }
 
 
+def optimize(
+    model: DrivingModel,
+    reference: DrivingModel,
+    optimizer: torch.optim.AdamW,
+    predict: Callable[[DrivingModel, slice], Distribution],
+    behavior: Behavior,
+    adv: Advantages,
+    cfg: Settings,
+    clip_norm: float,
+) -> tuple[Behavior, dict]:
+    """Update a fixed batch of sampled prefixes with identical replay for both policies."""
+    stats = {}
+    old = replace(
+        behavior,
+        text_logp=torch.empty_like(behavior.text_logp),
+        action_logp=torch.empty_like(behavior.action_logp),
+    )
+    stats["epochs"] = [
+        _epoch(model, reference, optimizer, predict, adv, old, cfg, clip_norm, i == 0)
+        for i in range(cfg.epochs)
+    ]
+    for name in ("text_logp", "action_logp"):
+        delta = getattr(old, name) - getattr(behavior, name)
+        stats[f"{name}_cache_mae"] = delta.abs().mean().item()
+    return old, stats
+
+
 def update(
     model: DrivingModel,
     reference: DrivingModel,
@@ -151,18 +185,15 @@ def update(
     ):
         data = rollout(model, batch, cfg)
     stats = _describe(data)
-    old = replace(
-        data.old,
-        text_logp=torch.empty_like(data.old.text_logp),
-        action_logp=torch.empty_like(data.old.action_logp),
+
+    def predict(policy: DrivingModel, rows: slice) -> Distribution:
+        """Replay selected offline trajectories on the requested model."""
+        return replay(policy, data, rows, cfg)
+
+    old, diagnostics = optimize(
+        model, reference, optimizer, predict, data.old, data.adv, cfg, clip_norm
     )
-    stats["epochs"] = [
-        _epoch(model, reference, optimizer, data, old, cfg, clip_norm, i == 0)
-        for i in range(cfg.epochs)
-    ]
-    for name in ("text_logp", "action_logp"):
-        delta = getattr(old, name) - getattr(data.old, name)
-        stats[f"{name}_cache_mae"] = delta.abs().mean().item()
+    stats.update(diagnostics)
     if trace:
         torch.save(
             {

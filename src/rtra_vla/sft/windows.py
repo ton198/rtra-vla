@@ -21,7 +21,7 @@ class Window:
 
     clip: str
     start: int
-    images: list[Path]
+    images: list[Path | Image.Image]
     speeds: list[float]
     decisions: Tensor  # long [T, K]
     actions: Tensor  # float32 [T, 4], original control range
@@ -131,10 +131,12 @@ class Collator:
         for i, w in enumerate(windows):
             row = self.prefix.copy()
             for t, path in enumerate(w.images):
-                with Image.open(path) as im:
-                    images.append(
-                        im.convert("RGB").resize(self.size, Image.Resampling.BICUBIC)
-                    )
+                if isinstance(path, Image.Image):
+                    image = path.convert("RGB")
+                else:
+                    with Image.open(path) as im:
+                        image = im.convert("RGB")
+                images.append(image.resize(self.size, Image.Resampling.BICUBIC))
                 row.extend(self.image_ids)
                 row.extend(
                     self._encode(
