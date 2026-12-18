@@ -18,6 +18,7 @@ from rtra_vla.data.storage import save, write_text
 from rtra_vla.rl.carla_experiment import Pilot
 from rtra_vla.sim.carla_world import CarlaWorld
 
+from .calibrate import Search, refine
 from .controls import DT, LINCOLN, TESLA, Controller
 from .course import drive, scenario, stress_cases, summary
 from .identify import collect, fit
@@ -145,7 +146,52 @@ def _report(metrics: dict, run_id: str) -> str:
     return "\n".join(rows)
 
 
-def run(root: Path, config: Path, run_id: str, port: int, smoke: bool) -> None:
+def _learn(port: int, cfg: Schedule, pilot: Pilot, folder: Path) -> dict:
+    """Fit dynamics and choose networks on the designated training roads."""
+    weights = folder / "checkpoints"
+    artifacts = folder / "artifacts"
+    summary_dir = folder / "summary"
+    data = collect(
+        port,
+        pilot.train_scenes,
+        cfg.trials_per_car,
+        cfg.seed,
+        artifacts / "transitions.npy",
+    )
+    model, stats = fit(data)
+    metrics = {"dynamics": stats}
+    scores = summary_dir / "metrics.json"
+    save(scores, metrics)
+    logger.info(
+        "model fit %d steps, test MAE %.4f m/s, %.5f rad",
+        len(data),
+        stats["speed_mae_mps"],
+        stats["yaw_mae_rad"],
+    )
+    metrics["training"] = train(
+        model, cfg.updates, cfg.batch, cfg.horizon, cfg.snapshots, weights
+    )
+    with CarlaWorld(port, DT, None, pilot.timeout) as world:
+        choices = [
+            _selection(world, pilot, path, artifacts / path.stem)
+            for path in sorted(weights.glob("update-*.npz"))
+        ]
+    metrics["candidates"] = choices
+    choice = max(choices, key=lambda m: m["utility"])
+    metrics["selected"] = choice["checkpoint"]
+    best = weights / "policy.npz"
+    shutil.copyfile(weights / choice["checkpoint"], best)
+    return metrics
+
+
+def run(
+    root: Path,
+    config: Path,
+    run_id: str,
+    port: int,
+    smoke: bool,
+    calibration: Path | None = None,
+) -> None:
     """Collect fresh state transitions, train, select and archive an independent run."""
     cfg = Schedule.load(config)
     pilot = Pilot.load(Path(cfg.curriculum))
@@ -162,6 +208,18 @@ def run(root: Path, config: Path, run_id: str, port: int, smoke: bool) -> None:
         "port": port,
         "smoke": smoke,
     }
+    if calibration:
+        with calibration.open("rb") as f:
+            options = tomllib.load(f)
+        if set(options) != {"source", "sha256", "search"}:
+            raise ValueError(f"Invalid calibration fields {list(options)}")
+        source = root / options["source"]
+        if sha256(source) != options["sha256"]:
+            raise ValueError(f"Policy checksum changed {source}")
+        budget = Search(**options["search"])
+        if smoke:
+            budget = Search(1, 3, 2)
+        settings["calibration"] = {**options, "search": asdict(budget)}
     torch.manual_seed(cfg.seed)
     with trial(
         root, config.resolve().parent.name, run_id, settings, cfg.seed
@@ -191,36 +249,12 @@ def run(root: Path, config: Path, run_id: str, port: int, smoke: bool) -> None:
                     "device": "cpu",
                 },
             )
-        data = collect(
-            port,
-            pilot.train_scenes,
-            cfg.trials_per_car,
-            cfg.seed,
-            artifacts / "transitions.npy",
-        )
-        model, stats = fit(data)
-        metrics = {"dynamics": stats}
         scores = summary_dir / "metrics.json"
-        save(scores, metrics)
-        logger.info(
-            "model fit %d steps, test MAE %.4f m/s, %.5f rad",
-            len(data),
-            stats["speed_mae_mps"],
-            stats["yaw_mae_rad"],
-        )
-        metrics["training"] = train(
-            model, cfg.updates, cfg.batch, cfg.horizon, cfg.snapshots, weights
-        )
-        with CarlaWorld(port, DT, None, pilot.timeout) as world:
-            choices = [
-                _selection(world, pilot, path, artifacts / path.stem)
-                for path in sorted(weights.glob("update-*.npz"))
-            ]
-        metrics["candidates"] = choices
-        choice = max(choices, key=lambda m: m["utility"])
-        metrics["selected"] = choice["checkpoint"]
+        if calibration:
+            metrics = refine(port, pilot, source, budget, cfg.seed, folder)
+        else:
+            metrics = _learn(port, cfg, pilot, folder)
         best = weights / "policy.npz"
-        shutil.copyfile(weights / choice["checkpoint"], best)
         metrics["sha256"] = sha256(best)
         metrics["evaluation"] = {}
         save(scores, metrics)

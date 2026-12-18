@@ -90,6 +90,25 @@ def _mlp(weights: list[np.ndarray], x: np.ndarray) -> float:
     return float(x.item())
 
 
+@dataclass(frozen=True)
+class Calibration:
+    """Learned input gains and a first-order signed actuator filter."""
+
+    response: float = 1.0
+    acceleration: float = 1.0
+    error: float = 1.0
+    bias: float = 0.0
+    margin_m: float = 0.0
+    damping: float = 0.0
+
+    def __post_init__(self) -> None:
+        """Reject invalid time constants and nonfinite calibration before a rollout."""
+        if not 0 < self.response <= 1 or not all(
+            math.isfinite(x) for x in vars(self).values()
+        ):
+            raise ValueError("Invalid actuator calibration")
+
+
 class Controller:
     """Apply neural steering and signed pedal commands with one step of feedback."""
 
@@ -99,8 +118,13 @@ class Controller:
             raise ValueError(f"Unsupported vehicle {vehicle}")
         self.lincoln = float(vehicle == LINCOLN)
         with np.load(checkpoint, allow_pickle=False) as saved:
-            if saved["version"].item() != 1:
+            if saved["version"].item() not in (1, 2):
                 raise ValueError("Unknown policy format")
+            self.calibration = (
+                Calibration(*saved[vehicle].tolist())
+                if saved["version"].item() == 2
+                else Calibration()
+            )
             self.speed = [saved[f"speed_{i}"] for i in range(6)]
             self.steer = [saved[f"steer_{i}"] for i in range(6)]
         self.reset()
@@ -128,11 +152,15 @@ class Controller:
             dtype=np.float32,
         )
         v, a, effort, gap, lead, lincoln = values
+        gains = self.calibration
+        gap = np.float32(max(0, gap - gains.margin_m))
         limit = np.minimum(target.cruise, approach_limit(gap, lead))
+        a = np.float32(a * gains.acceleration)
         longitudinal = np.asarray(
             longitudinal_features(v, a, effort, limit, gap, lead, lincoln),
             dtype=np.float32,
         )
+        longitudinal[0] *= gains.error
         right, heading, curvature = np.asarray(
             [route.right_m, route.heading, route.curvature]
         )
@@ -141,7 +169,12 @@ class Controller:
         )
         reflected = lateral * np.array([-1, -1, -1, -1, 1], dtype=np.float32)
         steer = (_mlp(self.steer, lateral) - _mlp(self.steer, reflected)) * 0.5
-        return pedals(steer, _mlp(self.speed, longitudinal))
+        raw = _mlp(self.speed, longitudinal)
+        # The bias fades near rest so a standstill remains possible.
+        bias = gains.bias * min(1.0, float(limit) / 3)
+        requested = raw + bias - gains.damping * self.effort
+        filtered = self.effort + gains.response * (requested - self.effort)
+        return pedals(steer, max(-1.0, min(1.0, filtered)))
 
     def confirm(
         self, speed_before: float, action: tuple[float, float, float, float]

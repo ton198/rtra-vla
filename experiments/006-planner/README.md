@@ -26,3 +26,14 @@ ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42"
 ```
 
 输出在 `$RTRA_HOME/runs/006-planner/<ID>/`。checkpoints/policy.npz 为仅需 NumPy 的已选择权重，按步候选保存在同目录。artifacts/transitions.npy 列顺序见 identify.py，逐回合 JSONL 包含帧号、状态、控制回执和结果。summary/metrics.json 保存动力学、训练、选模和评测信息。
+
+## 车辆响应校准
+
+初次训练 `20261218T125417Z-ff2532a-s42-train` 使用提交 `ff2532a`，先以 `20261218T125351Z-ff2532a-s42-smoke` 跑通。9,663 个真实状态转移中 7,810 个用于拟合，1,853 个用于检查。单步速度绝对误差 0.119 m/s，保持当前速度为 0.255 m/s。训练道路选择第 200 次更新，18/18。Tesla 直行、16 米停车和 13 米停车各 4/4，Lincoln 依次 0/4、4/4、4/4。两车跟车与急停各 4/4，左、右纠偏 Tesla 各 3/4，Lincoln 分别 3/4 和 2/4。没有碰撞、离道或油刹冲突。Lincoln 在短直道末端刹车过重。
+
+第二阶段固定神经网络。refine.toml 指定原始权重与校验值。在每种车上用交叉熵方法搜索响应速度、加速度系数、误差增益、偏置、停车余量与阻尼。每代在同一条训练路上重置每个候选八次，加入 9 m/s 巡航与长时扰动。按成功数、安全事件、每步回报与踏板变化综合选择。四条验收路复用于对照，后续新路线另行报告。
+
+```bash
+.venv/bin/python scripts/train_planner.py "$ID-refine-smoke" --port "$PORT" --refine-config experiments/006-planner/refine.toml --smoke
+.venv/bin/python scripts/train_planner.py "$ID-refine" --port "$PORT" --refine-config experiments/006-planner/refine.toml
+```

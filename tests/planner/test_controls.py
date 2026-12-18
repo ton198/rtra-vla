@@ -74,3 +74,28 @@ def test_learned_controller(tmp_path) -> None:
     actor.confirm(3, left)
     actor.reset()
     assert actor.decide(4, Alignment(0, 0, 0), Target(5)) == straight
+
+
+def test_calibration(tmp_path) -> None:
+    """Load each drivetrain independently and filter signed effort before splitting it."""
+    from rtra_vla.planner.controls import LINCOLN, TESLA, Calibration, Controller
+
+    weights = {
+        f"{head}_{i}": np.zeros(shape)
+        for head, dim in [("speed", 8), ("steer", 5)]
+        for i, shape in enumerate([(1, dim), (1,), (1, 1), (1,), (1, 1), (1,)])
+    }
+    weights["speed_5"][0] = -0.7
+    weights[TESLA] = [1, 1, 1, 0, 0, 0]
+    weights[LINCOLN] = [0.5, 1, 1, 0, 0, 0]
+    path = tmp_path / "policy.npz"
+    np.savez(path, version=2, **weights)
+    a = Controller(path, TESLA)
+    b = Controller(path, LINCOLN)
+    args = 4, Alignment(0, 0, 0), Target(5)
+    assert a.decide(*args)[2] == pytest.approx(2 * b.decide(*args)[2])
+    b.confirm(4, (0, 0.9, 0, 0))
+    assert b.decide(*args)[1] > 0 and b.decide(*args)[2] == 0
+    for k in [0, 1.5, float("nan")]:
+        with pytest.raises(ValueError):
+            Calibration(response=k)

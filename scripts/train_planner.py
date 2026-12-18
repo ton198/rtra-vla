@@ -17,11 +17,16 @@ def main() -> None:
         "--config", type=Path, default=Path("experiments/006-planner/train.toml")
     )
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument(
+        "--refine-config",
+        type=Path,
+        help="Online CARLA search from a pinned controller",
+    )
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
-    run(home(), args.config, args.run_id, args.port, args.smoke)
+    run(home(), args.config, args.run_id, args.port, args.smoke, args.refine_config)
 
 
 if __name__ == "__main__":
