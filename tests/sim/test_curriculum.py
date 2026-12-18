@@ -87,3 +87,23 @@ def test_schedule(tmp_path: Path) -> None:
         path.write_text(source.read_text().replace("min_passes = 3", replacement))
         with pytest.raises(ValueError, match="[Pp]ass count"):
             Pilot.load(path)
+
+
+def test_exploration() -> None:
+    """Vary longitudinal exploration only and preserve the inherited offline settings."""
+    pytest.importorskip("torch")
+    pytest.importorskip("peft")
+    pytest.importorskip("carla")
+    from rtra_vla.rl.carla_experiment import Pilot
+    from rtra_vla.rl.config import Settings
+
+    origin = Settings.load(Path("experiments/003-continuous-rl/train.toml"), 0)
+    pilot = Pilot.load(Path("experiments/005-curriculum/train.toml"))
+    baseline = replace(pilot, sigma=None)
+    assert "sigma" not in baseline.settings()
+    assert baseline.policy_settings(origin).sigma == origin.sigma
+    effective = pilot.policy_settings(origin)
+    assert effective.sigma == [origin.sigma[0], 2.5, 2.0]
+    assert replace(effective, sigma=origin.sigma) == baseline.policy_settings(origin)
+    with pytest.raises(ValueError, match="standard deviations"):
+        replace(pilot, sigma=[0.1, 0.0, 1.0]).policy_settings(origin)

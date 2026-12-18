@@ -43,6 +43,7 @@ class Pilot:
     validation_scenes: list[int]
     horizon: int | None = None
     course: Course | None = None
+    sigma: list[float] | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Pilot":
@@ -92,6 +93,15 @@ class Pilot:
     def settings(self) -> dict:
         """Preserve the original single-stage provenance for earlier checkpoints."""
         return {key: value for key, value in asdict(self).items() if value is not None}
+
+    def policy_settings(self, prior: Settings) -> Settings:
+        """Set the same action scales for collection, likelihood replay and reference KL."""
+        return replace(
+            prior,
+            gamma=self.gamma,
+            trajectories=self.trajectories,
+            sigma=prior.sigma if self.sigma is None else self.sigma,
+        )
 
     def smoke(self) -> "Pilot":
         """Exercise only one short group without qualifying for a later lesson."""
@@ -456,7 +466,7 @@ def run_carla(
         raise ValueError("Expected 003-A batch 100")
     if mode == "smoke":
         pilot = pilot.smoke()
-    cfg = replace(prior, gamma=pilot.gamma, trajectories=pilot.trajectories)
+    cfg = pilot.policy_settings(prior)
     settings = {
         "pilot": pilot.settings(),
         "source_settings": origin["settings"],
