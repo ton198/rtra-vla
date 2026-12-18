@@ -120,22 +120,46 @@ class Pilot:
         return replace(self, horizon=4, **changes)
 
 
-def _load_actor(
-    root: Path, base: Path, sft: Config, prior: Settings, source: dict
-) -> tuple[DrivingModel, Collator]:
-    """Restore frozen writeback from 002, then exactly the trainable delta from 003-A."""
-    sft_path = root / prior.sft_checkpoint
-    if sha256(sft_path) != prior.sft_sha256:
-        raise ValueError("SFT checkpoint digest mismatch")
-    model, collate = load_model(base, sft)
-    restore(sft_path, model, sft, source["provenance"]["split"])
-    freeze_writeback(model)
-    if source["weights"].keys() != {
-        name for name, p in model.named_parameters() if p.requires_grad
-    }:
-        raise ValueError("Unexpected 003 parameter set")
-    model.load_state_dict(source["weights"], strict=False)
-    return model, collate
+@dataclass(frozen=True)
+class ActorSource:
+    """A verified 003-A update and the exact SFT configuration needed to restore it."""
+
+    sft: Config
+    prior: Settings
+    source: dict
+
+    @classmethod
+    def read(cls, root: Path, pilot: Pilot) -> "ActorSource":
+        """Check the run lineage and load only numeric checkpoint data on the CPU."""
+        source_path = root / pilot.source
+        if sha256(source_path) != pilot.sha256:
+            raise ValueError(f"A checkpoint digest mismatch: {source_path}")
+        source = torch.load(source_path, map_location="cpu", weights_only=True)
+        origin = source["provenance"]
+        sft = Config(**origin["settings"]["sft"])
+        prior = Settings(**origin["settings"]["rl"])
+        if (
+            origin["revision"] != REVISION
+            or prior.gamma != 0
+            or source["history"][-1]["batch"] != 100
+        ):
+            raise ValueError("Expected 003-A batch 100")
+        return cls(sft, prior, source)
+
+    def build(self, root: Path) -> tuple[DrivingModel, Collator]:
+        """Restore the SFT writeback and apply exactly the trainable 003-A delta."""
+        sft_path = root / self.prior.sft_checkpoint
+        if sha256(sft_path) != self.prior.sft_sha256:
+            raise ValueError("SFT checkpoint digest mismatch")
+        model, collate = load_model(root / "models" / REVISION, self.sft)
+        restore(sft_path, model, self.sft, self.source["provenance"]["split"])
+        freeze_writeback(model)
+        if self.source["weights"].keys() != {
+            name for name, p in model.named_parameters() if p.requires_grad
+        }:
+            raise ValueError("Unexpected 003 parameter set")
+        model.load_state_dict(self.source["weights"], strict=False)
+        return model, collate
 
 
 def _record(
@@ -452,24 +476,14 @@ def run_carla(
     run = root / "runs" / Layout(root, topic).version / Layout(root, run_id).version
     base = root / "models" / REVISION
     source_path = root / pilot.source
-    if sha256(source_path) != pilot.sha256:
-        raise ValueError(f"A checkpoint digest mismatch: {source_path}")
-    source = torch.load(source_path, map_location="cpu", weights_only=True)
-    origin = source["provenance"]
-    sft = Config(**origin["settings"]["sft"])
-    prior = Settings(**origin["settings"]["rl"])
-    if (
-        origin["revision"] != REVISION
-        or prior.gamma != 0
-        or source["history"][-1]["batch"] != 100
-    ):
-        raise ValueError("Expected 003-A batch 100")
+    start = ActorSource.read(root, pilot)
+    prior, sft = start.prior, start.sft
     if mode == "smoke":
         pilot = pilot.smoke()
     cfg = pilot.policy_settings(prior)
     settings = {
         "pilot": pilot.settings(),
-        "source_settings": origin["settings"],
+        "source_settings": start.source["provenance"]["settings"],
         "port": port,
     }
     torch.manual_seed(sft.seed)
@@ -512,8 +526,8 @@ def run_carla(
                 f"# {run_id}\n\nCARLA camera and controls verified. Speeds in m/s {speeds}.\n"
             )
             return
-        model, collate = _load_actor(root, base, sft, prior, source)
-        del source
+        model, collate = start.build(root)
+        del start
         result = _train(
             world, model, collate, pilot, sft, cfg, run, provenance, restart
         )

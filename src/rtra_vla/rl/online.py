@@ -49,14 +49,16 @@ def driving_reward(step: Transition) -> float:
     )
 
 
-def _window(scene: int, past: list[Decision], obs: Observation, frames: int) -> Window:
+def frame_window(
+    scene: str, past: list[Window], obs: Observation, frames: int
+) -> Window:
     """Keep at most frames-1 prior completed decisions plus one reserved current slot."""
     if obs.image is None:
         raise ValueError("The vision policy requires a rendered RGB observation")
     start = max(0, len(past) + 1 - frames)
-    blocks = [d.window for d in past[start:]]
+    blocks = past[start:]
     return Window(
-        str(scene),
+        scene,
         start,
         [w.images[-1] for w in blocks] + [obs.image],
         [w.speeds[-1] for w in blocks] + [obs.speed_mps],
@@ -67,23 +69,41 @@ def _window(scene: int, past: list[Decision], obs: Observation, frames: int) -> 
     )
 
 
+@dataclass(frozen=True)
+class Readout:
+    """Greedy current frame tokens [K], hK [D] and four physical action values."""
+
+    tokens: Tensor
+    hidden: Tensor
+    action: Action
+
+
+@torch.no_grad()
+def greedy_readout(model: DrivingModel, collate: Collator, window: Window) -> Readout:
+    """Generate exactly the current frame from completed history, returning CPU tensors."""
+    batch = collate([window])
+    with torch.autocast(
+        "cuda", dtype=torch.bfloat16, enabled=model.action_type.is_cuda
+    ):
+        tokens, h = model.decode(model.prepare(batch), batch.readouts[-1:])
+        action = controls(model.head(h))[0, 0]
+    return Readout(tokens[0, 0].cpu(), h[0, 0].cpu(), tuple(action.tolist()))
+
+
 @torch.no_grad()
 def _decide(
     model: DrivingModel, collate: Collator, window: Window, cfg: Settings | None
 ) -> tuple[Tensor, Action, Behavior | None]:
     """Prefill completed history, generate only the current K tokens and submit one action."""
+    if cfg is None:
+        current = greedy_readout(model, collate, window)
+        return current.tokens, current.action, None
     batch = collate([window])
     x = model.prepare(batch)
-    readout = batch.readouts[-1:]
-    if cfg is None:
-        tokens, h = model.decode(x, readout)
-        action = controls(model.head(h))[0, 0]
-        behavior = None
-    else:
-        tokens, h, logp = sample_tokens(model, x, readout, cfg.temperature)
-        samples = ActionPolicy(model.head(h), cfg.sigma).sample(1)
-        action = samples.actions[0, 0, 0]
-        behavior = Behavior(tokens, samples.latent, logp, samples.logp)
+    tokens, h, logp = sample_tokens(model, x, batch.readouts[-1:], cfg.temperature)
+    samples = ActionPolicy(model.head(h), cfg.sigma).sample(1)
+    action = samples.actions[0, 0, 0]
+    behavior = Behavior(tokens, samples.latent, logp, samples.logp)
     return tokens[0, 0].cpu(), tuple(action.tolist()), behavior
 
 
@@ -102,7 +122,7 @@ def episode(
     obs = world.reset(scene)
     past = []
     for _ in range(horizon):
-        w = _window(scene, past, obs, frames)
+        w = frame_window(str(scene), [row.window for row in past], obs, frames)
         with torch.autocast(
             "cuda", dtype=torch.bfloat16, enabled=model.action_type.is_cuda
         ):

@@ -1,4 +1,4 @@
-"""Evaluate a state-based CARLA policy on the signed-off short courses and stress probes.
+"""Evaluate a state teacher or camera student on the signed-off short courses and stress probes.
 
 The same trajectory recorder is used for candidate selection and held-out roads.
 All decisions happen before advancing the corresponding simulation frame.
@@ -8,16 +8,30 @@ import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import mean
+from typing import Protocol
 
 import numpy as np
 
+from rtra_vla.data.schema import Action
 from rtra_vla.data.storage import lines
 from rtra_vla.rl.curriculum import Course, Lesson
 from rtra_vla.sim.carla_world import CarlaWorld
-from rtra_vla.sim.interface import Transition
+from rtra_vla.sim.interface import Observation, Transition
 
 from .controls import Alignment, Controller, Target
 from .geometry import Route
+
+
+class CameraDriver(Protocol):
+    """A single episode driver with no access to routes, actors, labels or event flags."""
+
+    def propose(self, obs: Observation) -> Action | None:
+        """Choose from RGB and speed, or explicitly defer one training tick to the teacher."""
+        ...
+
+    def confirm(self, executed: Action) -> None:
+        """Write the command applied by the simulator to the next observation's history."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -97,6 +111,8 @@ def drive(
     course: Course,
     save_at: Path,
     lesson: Lesson | None = None,
+    *,
+    driver: CameraDriver | None = None,
 ) -> dict:
     """Execute an entire fresh trial, retaining state, commands, receipts and diagnostics."""
     controller.reset()
@@ -111,7 +127,9 @@ def drive(
     rows = []
     for t in range(case.ticks):
         route, target = observe(world, path, obs.speed_mps, course.target_mps)
-        cmd = controller.decide(obs.speed_mps, route, target)
+        proposal = driver.propose(obs) if driver is not None else None
+        reference = controller.decide(obs.speed_mps, route, target)
+        cmd = reference if proposal is None else proposal
         if case.moving:
             brake = case.brake_at is not None and t >= case.brake_at
             # A separate vehicle uses simple speed feedback to present a moving obstacle.
@@ -123,6 +141,8 @@ def drive(
             )
         step = world.step(cmd)
         controller.confirm(obs.speed_mps, step.executed)
+        if driver is not None:
+            driver.confirm(step.executed)
         steps.append(step)
         rows.append(
             {
@@ -131,6 +151,8 @@ def drive(
                 "target": asdict(target),
                 "alignment": asdict(route),
                 "command": cmd,
+                "teacher": reference,
+                "teacher_controlled": proposal is None,
                 "executed": step.executed,
                 "next_frame": step.observation.frame,
                 "next_speed_mps": step.observation.speed_mps,
@@ -158,6 +180,7 @@ def drive(
         "scene": scene,
         "success": success,
         "steps": len(steps),
+        "teacher_ticks": sum(r["teacher_controlled"] for r in rows),
         "collision": steps[-1].collision,
         "offroad": steps[-1].offroad,
         "return": sum(course.reward(s) for s in steps),

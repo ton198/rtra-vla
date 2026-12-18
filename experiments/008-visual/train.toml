@@ -1,0 +1,11 @@
+# The 005 pilot pins 003-A, CARLA settings, lesson definitions and road splits.
+pilot = "experiments/005-curriculum/train.toml"
+teacher = "runs/006-planner/20261218T130117Z-11ec685-s42-refine/checkpoints/policy.npz"
+sha256 = "770d5c667763e0ff464724bd9dac7071bcaec7559b54784a6173f216822d2edc"
+seed = 42
+batch = 48
+learning_rate = 0.0006
+updates = 360
+teacher_probability = [1.0, 0.35, 0.0]
+selection_roads = 2
+advanced = false
