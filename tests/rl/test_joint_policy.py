@@ -15,7 +15,7 @@ from rtra_vla.rl.policy import ActionPolicy
 from rtra_vla.rl.rollout import replay, rollout
 from rtra_vla.rl.training import checkpoint, configure, resume, update, window_indices
 from rtra_vla.sft.windows import Batch
-from tests.sft.test_model import sample, tiny_model
+from tests.qwen import sample, tiny_model
 
 
 def config() -> Settings:
