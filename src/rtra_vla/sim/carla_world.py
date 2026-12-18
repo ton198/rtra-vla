@@ -124,6 +124,23 @@ class CarlaWorld:
         self.actors.callback(vehicle.destroy)
         return vehicle
 
+    def _submit(
+        self,
+        vehicle: carla.Vehicle,
+        control: carla.VehicleControl,
+        velocity: carla.Vector3D | None = None,
+    ) -> None:
+        """Wait for RPC acknowledgement before advancing the world exactly once elsewhere."""
+        commands = [carla.command.ApplyVehicleControl(vehicle.id, control)]
+        if velocity is not None:
+            commands.append(carla.command.ApplyTargetVelocity(vehicle.id, velocity))
+        responses = self.client.apply_batch_sync(commands, False)
+        for response in responses:
+            if response.has_error():
+                raise RuntimeError(
+                    f"CARLA rejected control for {vehicle.id}: {response.error}"
+                )
+
     def reset(self, seed: int) -> Observation:
         """Start on route seed//2, with a parked lead vehicle for odd seeds only."""
         self.ready = False
@@ -137,7 +154,7 @@ class CarlaWorld:
         self.ego = self._car(route[0])
         self.lead = self._car(route[13]) if seed % 2 else None
         if self.lead:
-            self.lead.apply_control(carla.VehicleControl(hand_brake=True))
+            self._submit(self.lead, carla.VehicleControl(hand_brake=True))
         bps = self.world.get_blueprint_library()
         camera = bps.find("sensor.camera.rgb")
         for key, value in zip(
@@ -163,12 +180,13 @@ class CarlaWorld:
 
         contact.listen(mark_collision)
         self.actors.callback(contact.stop)
-        self.ego.apply_control(carla.VehicleControl(brake=1.0))
+        self._submit(self.ego, carla.VehicleControl(brake=1.0))
         for _ in range(12):
             self.world.tick(self.timeout)
-        self.ego.apply_control(carla.VehicleControl())
-        self.ego.set_target_velocity(
-            self.ego.get_transform().get_forward_vector() * 6.0
+        self._submit(
+            self.ego,
+            carla.VehicleControl(),
+            self.ego.get_transform().get_forward_vector() * 6.0,
         )
         obs = self._advance()
         self.progress, _ = _projection(self.ego.get_location(), self.path)
@@ -201,10 +219,11 @@ class CarlaWorld:
         ):
             raise ValueError(f"Invalid control {command}")
         self.ready = False
-        self.ego.apply_control(
+        self._submit(
+            self.ego,
             carla.VehicleControl(
                 steer=steer, throttle=throttle, brake=brake, reverse=bool(reverse)
-            )
+            ),
         )
         frame = self.frame
         obs = self._advance()
@@ -219,6 +238,10 @@ class CarlaWorld:
             control.brake,
             float(control.reverse),
         )
+        if any(abs(a - b) > 0.002 for a, b in zip(command, executed, strict=True)):
+            raise RuntimeError(
+                f"Unexpected control at frame {self.frame}: {command} vs {executed}"
+            )
         along, offset = _projection(self.ego.get_location(), self.path)
         clearance = None
         if self.lead:
