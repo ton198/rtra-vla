@@ -84,6 +84,8 @@ class CarlaWorld:
             raise RuntimeError(f"No usable routes on {road.name}")
         self.dt = dt
         self.size = size
+        self.launch_mps = 6.0
+        self.lead_m = 13
         self.actors = ExitStack()
         self.ready = False
 
@@ -141,6 +143,22 @@ class CarlaWorld:
                     f"CARLA rejected control for {vehicle.id}: {response.error}"
                 )
 
+    def straight_roads(self, scenes: list[int]) -> list[int]:
+        """Return OpenDRIVE road IDs only for straight routes contained on one road."""
+        roads = []
+        for scene in scenes:
+            route = self.routes[scene // 2]
+            first = route[0]
+            yaw = first.transform.rotation.yaw
+            if any(
+                p.road_id != first.road_id
+                or abs((p.transform.rotation.yaw - yaw + 180) % 360 - 180) > 1
+                for p in route
+            ):
+                raise ValueError(f"Scene {scene} is not a single straight road")
+            roads.append(first.road_id)
+        return roads
+
     def reset(self, seed: int) -> Observation:
         """Start on route seed//2, with a parked lead vehicle for odd seeds only."""
         self.ready = False
@@ -152,7 +170,7 @@ class CarlaWorld:
         )
         self.lane_width = min(p.lane_width for p in route)
         self.ego = self._car(route[0])
-        self.lead = self._car(route[13]) if seed % 2 else None
+        self.lead = self._car(route[self.lead_m]) if seed % 2 else None
         if self.lead:
             self._submit(self.lead, carla.VehicleControl(hand_brake=True))
         bps = self.world.get_blueprint_library()
@@ -186,7 +204,7 @@ class CarlaWorld:
         self._submit(
             self.ego,
             carla.VehicleControl(),
-            self.ego.get_transform().get_forward_vector() * 6.0,
+            self.ego.get_transform().get_forward_vector() * self.launch_mps,
         )
         obs = self._advance()
         self.progress, _ = _projection(self.ego.get_location(), self.path)

@@ -21,7 +21,8 @@ from rtra_vla.sft.windows import Collator
 from rtra_vla.sim.carla_world import CarlaWorld
 
 from .config import Settings
-from .online import Decision, episode, learn
+from .curriculum import Course, Lesson
+from .online import Decision, driving_reward, episode, learn
 from .training import checkpoint, configure, freeze_writeback, resume
 
 logger = logging.getLogger(__name__)
@@ -38,23 +39,34 @@ class Pilot:
     timeout: float
     gamma: float
     trajectories: int
-    horizon: int
     train_scenes: list[int]
     validation_scenes: list[int]
+    horizon: int | None = None
+    course: Course | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Pilot":
         """Reject invalid steps and scene leakage before starting the simulator."""
         with path.open("rb") as stream:
-            cfg = cls(**tomllib.load(stream))
-        if type(cfg.horizon) is not int or type(cfg.trajectories) is not int:
+            fields = tomllib.load(stream)
+        if "course" in fields:
+            course = fields.pop("course")
+            lessons = [Lesson(**item) for item in course.pop("lessons")]
+            fields["course"] = Course(lessons=lessons, **course)
+        cfg = cls(**fields)
+        if (cfg.course is None) == (cfg.horizon is None):
+            raise ValueError("Specify either horizon or course")
+        if cfg.horizon is not None and (
+            type(cfg.horizon) is not int or not 1 <= cfg.horizon <= 30
+        ):
+            raise ValueError("Invalid horizon")
+        if type(cfg.trajectories) is not int:
             raise ValueError("Horizon and trajectory count must be integers")
         if not (
             0 < cfg.dt <= 0.1
             and 0 < cfg.timeout < 300
             and 0 < cfg.gamma <= 1
             and cfg.trajectories >= 2
-            and 1 <= cfg.horizon <= 30
         ):
             raise ValueError("Invalid timing, horizon or branch count")
         if (
@@ -70,7 +82,32 @@ class Pilot:
             raise ValueError("Validation routes must be held out")
         if len(set(cfg.validation_scenes)) != len(cfg.validation_scenes):
             raise ValueError("Repeated validation scene")
+        if cfg.course:
+            if any(i % 2 for i in cfg.train_scenes + cfg.validation_scenes):
+                raise ValueError("Use even empty-lane scene IDs for the course")
+            if cfg.course.min_passes > len(cfg.validation_scenes):
+                raise ValueError("Pass count exceeds validation set")
         return cfg
+
+    def settings(self) -> dict:
+        """Preserve the original single-stage provenance for earlier checkpoints."""
+        return {key: value for key, value in asdict(self).items() if value is not None}
+
+    def smoke(self) -> "Pilot":
+        """Exercise only one short group without qualifying for a later lesson."""
+        changes = {
+            "trajectories": 2,
+            "train_scenes": self.train_scenes[:1],
+            "validation_scenes": self.validation_scenes[:1],
+        }
+        if self.course:
+            short = replace(self.course.lessons[0], horizon=5)
+            return replace(
+                self,
+                course=replace(self.course, lessons=[short], min_passes=1),
+                **changes,
+            )
+        return replace(self, horizon=4, **changes)
 
 
 def _load_actor(
@@ -91,7 +128,13 @@ def _load_actor(
     return model, collate
 
 
-def _record(path: Path, steps: list[Decision], collate: Collator) -> dict:
+def _record(
+    path: Path,
+    steps: list[Decision],
+    collate: Collator,
+    course: Course | None,
+    lesson: Lesson | None,
+) -> dict:
     """Save ordered images, token IDs, submitted and confirmed controls for one episode."""
     path.mkdir(parents=True)
     rows = []
@@ -121,7 +164,7 @@ def _record(path: Path, steps: list[Decision], collate: Collator) -> dict:
     end = steps[-1].transition
     end.observation.image.save(path / "end.png")
     lines(path / "decisions.jsonl", rows)
-    return {
+    record = {
         "scene": int(steps[0].window.clip),
         "steps": len(steps),
         "return": sum(s.reward for s in steps),
@@ -132,6 +175,41 @@ def _record(path: Path, steps: list[Decision], collate: Collator) -> dict:
         "initial_speed_mps": steps[0].window.speeds[0],
         "final_speed_mps": end.observation.speed_mps,
     }
+    if course and lesson:
+        transitions = [d.transition for d in steps]
+        record["success"] = course.success(lesson, transitions)
+        record["peak_speed_mps"] = max(
+            abs(t.observation.speed_mps) for t in transitions
+        )
+        record["final_clearance_m"] = end.clearance_m
+    return record
+
+
+def _drive(
+    world: CarlaWorld,
+    model: DrivingModel,
+    collate: Collator,
+    pilot: Pilot,
+    lesson: Lesson | None,
+    frames: int,
+    scene: int,
+    cfg: Settings | None,
+    folder: Path,
+) -> tuple[list[Decision], dict]:
+    """Use the same scene, reward and reporting rules for sampling and validation."""
+    if lesson and lesson.lead_m is not None:
+        scene += 1
+    path = episode(
+        world,
+        model,
+        collate,
+        scene,
+        frames,
+        lesson.horizon if lesson else pilot.horizon,
+        cfg,
+        pilot.course.reward if pilot.course else driving_reward,
+    )
+    return path, _record(folder, path, collate, pilot.course, lesson)
 
 
 def _evaluate(
@@ -141,20 +219,36 @@ def _evaluate(
     pilot: Pilot,
     frames: int,
     folder: Path,
+    lesson: Lesson | None,
 ) -> dict:
     """Greedy paired evaluation on routes disjoint from the online updates."""
     records = []
     for scene in pilot.validation_scenes:
-        path = episode(world, model, collate, scene, frames, pilot.horizon, None)
-        record = _record(folder / f"scene-{scene}", path, collate)
+        _, record = _drive(
+            world,
+            model,
+            collate,
+            pilot,
+            lesson,
+            frames,
+            scene,
+            None,
+            folder / f"scene-{scene}",
+        )
         logger.info("greedy %s %s", folder.name, record)
         records.append(record)
-    return {
+    metrics = {
         "episodes": records,
         "mean_return": mean(r["return"] for r in records),
         "collisions": sum(r["collision"] for r in records),
         "departures": sum(r["offroad"] for r in records),
     }
+    if pilot.course:
+        metrics["successes"] = sum(r["success"] for r in records)
+        metrics["passed"] = pilot.course.passed(
+            metrics["successes"], metrics["collisions"], metrics["departures"]
+        )
+    return metrics
 
 
 def _probe(world: CarlaWorld, scene: int, folder: Path) -> dict:
@@ -186,6 +280,61 @@ def _probe(world: CarlaWorld, scene: int, folder: Path) -> dict:
     return speeds
 
 
+def _group(
+    world: CarlaWorld,
+    model: DrivingModel,
+    reference: DrivingModel,
+    optimizer: torch.optim.AdamW,
+    collate: Collator,
+    pilot: Pilot,
+    sft: Config,
+    cfg: Settings,
+    artifacts: Path,
+    lesson: Lesson | None,
+    index: int,
+    scene: int,
+) -> dict:
+    """Execute and replay matched siblings, rejecting unstable updates before saving."""
+    paths = []
+    records = []
+    for branch in range(pilot.trajectories):
+        path, record = _drive(
+            world,
+            model,
+            collate,
+            pilot,
+            lesson,
+            sft.frames,
+            scene,
+            cfg,
+            artifacts / f"group-{index}-path-{branch}",
+        )
+        logger.info("group=%d branch=%d %s", index, branch, record)
+        paths.append(path)
+        records.append(record)
+    stats = learn(model, reference, optimizer, collate, paths, cfg, sft.clip_norm)
+    if index == 1:
+        first = stats["epochs"][0]
+        if (
+            min(first["head_grad"], first["lora_grad"]) <= 0
+            or max(
+                abs(first[k])
+                for k in (
+                    "text_kl",
+                    "action_kl",
+                    "text_ratio_abs_error",
+                    "action_ratio_abs_error",
+                )
+            )
+            > 1e-5
+        ):
+            raise RuntimeError(f"Initial update failed {first}")
+    if stats["text_logp_cache_mae"] > 0.25 or stats["action_logp_cache_mae"] > 1:
+        raise RuntimeError(f"Replay mismatch {stats}")
+    logger.info("group=%d optimization=%s", index, stats)
+    return {"group": index, "paths": records, "train": stats}
+
+
 def _train(
     world: CarlaWorld,
     model: DrivingModel,
@@ -204,63 +353,93 @@ def _train(
     scores = run / "summary" / "metrics.json"
     artifacts = run / "artifacts"
     results = {"history": history}
-    results["baseline"] = _evaluate(
-        world, reference, collate, pilot, sft.frames, artifacts / "baseline"
-    )
-    save(scores, results)
-    for index, scene in enumerate(pilot.train_scenes, 1):
-        if index <= len(history):
+    if pilot.course:
+        results["stages"] = []
+    for stage, lesson in enumerate(pilot.course.lessons if pilot.course else [None]):
+        start = stage * len(pilot.train_scenes)
+        last = start + len(pilot.train_scenes)
+        if len(history) > last:
+            results["stages"].append(history[last - 1]["assessment"])
             continue
-        paths = []
-        records = []
-        for branch in range(pilot.trajectories):
-            path = episode(world, model, collate, scene, sft.frames, pilot.horizon, cfg)
-            record = _record(artifacts / f"group-{index}-path-{branch}", path, collate)
-            logger.info("group=%d branch=%d %s", index, branch, record)
-            paths.append(path)
-            records.append(record)
-        stats = learn(model, reference, optimizer, collate, paths, cfg, sft.clip_norm)
-        if index == 1:
-            first = stats["epochs"][0]
-            if (
-                min(first["head_grad"], first["lora_grad"]) <= 0
-                or max(
-                    abs(first[k])
-                    for k in (
-                        "text_kl",
-                        "action_kl",
-                        "text_ratio_abs_error",
-                        "action_ratio_abs_error",
-                    )
+        folder = artifacts / f"stage-{stage + 1}" if lesson else artifacts
+        if lesson and lesson.lead_m is not None:
+            world.lead_m = lesson.lead_m
+        metrics = {
+            "baseline": _evaluate(
+                world,
+                reference,
+                collate,
+                pilot,
+                sft.frames,
+                folder / "baseline",
+                lesson,
+            )
+        }
+        if lesson:
+            results["stages"].append(metrics)
+        else:
+            results.update(metrics)
+        save(scores, results)
+        for index, scene in enumerate(pilot.train_scenes, start + 1):
+            if index <= len(history):
+                continue
+            history.append(
+                _group(
+                    world,
+                    model,
+                    reference,
+                    optimizer,
+                    collate,
+                    pilot,
+                    sft,
+                    cfg,
+                    folder,
+                    lesson,
+                    index,
+                    scene,
                 )
-                > 1e-5
-            ):
-                raise RuntimeError(f"Initial update failed {first}")
-        if stats["text_logp_cache_mae"] > 0.25 or stats["action_logp_cache_mae"] > 1:
-            raise RuntimeError(f"Replay mismatch {stats}")
-        logger.info("group=%d optimization=%s", index, stats)
-        history.append({"group": index, "paths": records, "train": stats})
-        checkpoint(
-            run / "checkpoints" / f"group-{index}.pt",
-            model,
-            optimizer,
-            provenance,
-            history,
+            )
+            checkpoint(
+                run / "checkpoints" / f"group-{index}.pt",
+                model,
+                optimizer,
+                provenance,
+                history,
+            )
+            save(scores, results)
+        metrics["trained"] = _evaluate(
+            world, model, collate, pilot, sft.frames, folder / "trained", lesson
+        )
+        if not lesson:
+            results.update(metrics)
+            break
+        history[-1]["assessment"] = metrics
+        logger.info(
+            "stage=%d successes=%d passed=%s",
+            stage + 1,
+            metrics["trained"]["successes"],
+            metrics["trained"]["passed"],
         )
         save(scores, results)
-    results["trained"] = _evaluate(
-        world, model, collate, pilot, sft.frames, artifacts / "trained"
-    )
+        if not metrics["trained"]["passed"]:
+            break
     results["peak_gib"] = torch.cuda.max_memory_allocated() / 2**30
     save(scores, results)
     return results
 
 
 def run_carla(
-    root: Path, run_id: str, pilot: Pilot, port: int, mode: str, restart: Path | None
+    root: Path,
+    run_id: str,
+    pilot: Pilot,
+    port: int,
+    mode: str,
+    restart: Path | None,
+    *,
+    topic: str,
 ) -> None:
     """Verify checkpoint lineage, run the selected CARLA stage and finalize the ledger."""
-    run = root / "runs" / "004-closed-loop" / Layout(root, run_id).version
+    run = root / "runs" / Layout(root, topic).version / Layout(root, run_id).version
     base = root / "models" / REVISION
     source_path = root / pilot.source
     if sha256(source_path) != pilot.sha256:
@@ -276,16 +455,10 @@ def run_carla(
     ):
         raise ValueError("Expected 003-A batch 100")
     if mode == "smoke":
-        pilot = replace(
-            pilot,
-            horizon=4,
-            trajectories=2,
-            train_scenes=pilot.train_scenes[:1],
-            validation_scenes=pilot.validation_scenes[:1],
-        )
+        pilot = pilot.smoke()
     cfg = replace(prior, gamma=pilot.gamma, trajectories=pilot.trajectories)
     settings = {
-        "pilot": asdict(pilot),
+        "pilot": pilot.settings(),
         "source_settings": origin["settings"],
         "port": port,
     }
@@ -311,9 +484,16 @@ def run_carla(
         provenance = {
             "map": world.map_name,
             "carla": world.version,
-            "pilot": asdict(pilot),
+            "pilot": pilot.settings(),
             "revision": REVISION,
         }
+        if pilot.course:
+            world.launch_mps = pilot.course.launch_mps
+            train = world.straight_roads(pilot.train_scenes)
+            validation = world.straight_roads(pilot.validation_scenes)
+            if set(train) & set(validation) or len(set(validation)) != len(validation):
+                raise ValueError("Require distinct held-out roads")
+            provenance["roads"] = {"train": train, "validation": validation}
         save(run / "summary" / "environment.json", provenance)
         if mode == "probe":
             speeds = _probe(world, pilot.train_scenes[0], run / "artifacts")
@@ -327,6 +507,21 @@ def run_carla(
         result = _train(
             world, model, collate, pilot, sft, cfg, run, provenance, restart
         )
+        if pilot.course:
+            lines_out = [
+                f"# {run_id}",
+                "",
+                "Paired greedy CARLA episodes against the frozen actor.",
+            ]
+            for i, metrics in enumerate(result["stages"], 1):
+                a, b = metrics["baseline"], metrics["trained"]
+                lines_out.append(
+                    f"Stage {i} on {len(b['episodes'])} roads. Successes {a['successes']} to {b['successes']}. "
+                    f"Mean return {a['mean_return']:.4f} to {b['mean_return']:.4f}. "
+                    f"Collisions {b['collisions']}, departures {b['departures']}, passed {b['passed']}."
+                )
+            ledger["report"] = "\n\n".join(lines_out) + "\n"
+            return
         a, b = result["baseline"], result["trained"]
         ledger["report"] = (
             f"# {run_id}\n\n{world.map_name}, {len(b['episodes'])} held-out episodes. "

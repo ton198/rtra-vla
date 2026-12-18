@@ -1,4 +1,4 @@
-"""Run an RGB probe or closed-loop pilot against a dedicated local CARLA server."""
+"""Run a probe, a closed-loop pilot or a gated curriculum on a dedicated CARLA server."""
 
 import argparse
 import logging
@@ -25,7 +25,13 @@ def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
     run_carla(
-        home(), args.run_id, Pilot.load(args.config), args.port, args.mode, args.resume
+        home(),
+        args.run_id,
+        Pilot.load(args.config),
+        args.port,
+        args.mode,
+        args.resume,
+        topic=args.config.resolve().parent.name,
     )
 
 

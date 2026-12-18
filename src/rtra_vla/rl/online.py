@@ -1,5 +1,6 @@
 """Collect closed-loop decisions, credit executed trajectories and replay sliding prefixes."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
@@ -93,6 +94,7 @@ def episode(
     frames: int,
     horizon: int,
     cfg: Settings | None,
+    reward: Callable[[Transition], float] = driving_reward,
 ) -> list[Decision]:
     """Reset history, then alternate one observation, one command and one environment tick."""
     obs = world.reset(scene)
@@ -106,7 +108,7 @@ def episode(
         step = world.step(command)
         w.decisions[-1] = tokens
         w.actions[-1] = torch.tensor(step.executed)
-        past.append(Decision(w, command, step, driving_reward(step), behavior))
+        past.append(Decision(w, command, step, reward(step), behavior))
         if step.done:
             break
         obs = step.observation
