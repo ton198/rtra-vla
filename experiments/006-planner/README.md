@@ -37,3 +37,7 @@ ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42"
 .venv/bin/python scripts/train_planner.py "$ID-refine-smoke" --port "$PORT" --refine-config experiments/006-planner/refine.toml --smoke
 .venv/bin/python scripts/train_planner.py "$ID-refine" --port "$PORT" --refine-config experiments/006-planner/refine.toml
 ```
+
+提交 `11ec685` 的小样本 `20261218T130044Z-11ec685-s42-refine-smoke` 和完整运行 `20261218T130117Z-11ec685-s42-refine` 均已完成。完整搜索每车 6 代 × 12 个候选 × 8 回合。校准后两车各 28/28，等于每项四路全过，未碰撞、未离道。直行末速 Tesla 4.83–4.85 m/s、Lincoln 4.90–4.92 m/s。两种静止前车场景的最终净距合并范围 2.13–2.52 米。逐一检查训练与验收合计 52,272 个模拟器回执，连续帧、动作误差和油刹互斥均符合预期。归档权重 `checkpoints/policy.npz` 的 SHA256 为 `770d5c667763e0ff464724bd9dac7071bcaec7559b54784a6173f216822d2edc`。
+
+四条验收道路均来自 Town03，场景复用相同的几何和初速度，56 次复位不能当成 56 条独立路线。方向、交通参与者和红绿灯泛化交给城市路线实验检验。
