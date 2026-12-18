@@ -24,3 +24,11 @@ ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42"
 ```
 
 在 `$RTRA_HOME/runs/008-visual/<ID>/` 下，summary/ 保存摘要、摘要校验、设备和数据来源，checkpoints/student.pt 保存新动作头及优化器、两个父权重指纹，完整恢复还需 003-A。artifacts/ 下按轮隔离记录，普通 JSONL 包含指令、回执和单独的教师动作，带 student 后缀的文件包含对应帧的 10 个 token、原动作、学生输出和窗口长度。小样本把两关缩减为 5 步，仅用于测试调用链。
+
+## 延伸到动态跟车和偏航恢复
+
+advanced.toml 从基础课程在训练道路选出的动作头继续。先核对动作头、003-A、006 教师的校验值。重建 AdamW 和经验池，使用相同六条训练道路。每轮重新采集基础三项、左右偏航恢复、动态跟随及前车急停，接管概率为 85%、25%、0%，每轮优化 950 步。选模仅用前两条训练路的七项独立重置。四条验证道路复用基础课程分组，适合比较迁移效果，不能当作一次独立的新道路抽样。基础课程和动态课程都留存每步动作与实际回执。延伸运行另存训练特征，验证时只保留前视相机序列用于复核，不进入经验池。
+
+```bash
+.venv/bin/python scripts/learn_visual.py "$RUN_ID" --port "$PORT" --config experiments/008-visual/advanced.toml
+```

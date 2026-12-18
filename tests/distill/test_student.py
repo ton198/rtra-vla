@@ -1,5 +1,6 @@
 """Check camera causality, exclusive controls, receipt feedback and real gradient updates."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,6 +12,8 @@ pytest.importorskip("peft")
 pytest.importorskip("carla")
 from transformers import Qwen2VLImageProcessor
 
+from rtra_vla.data.sources import sha256
+from rtra_vla.distill.experiment import restore_student
 from rtra_vla.distill.student import (
     ActionAdapter,
     Features,
@@ -18,7 +21,7 @@ from rtra_vla.distill.student import (
     features,
     supervision,
 )
-from rtra_vla.distill.training import Replay
+from rtra_vla.distill.training import Replay, archive_episode
 from rtra_vla.rl.online import Readout, frame_window
 from rtra_vla.sft.windows import Collator
 from rtra_vla.sim.interface import Observation
@@ -102,3 +105,45 @@ def test_aggregation() -> None:
     )
     assert metrics["last_loss"] < metrics["initial_loss"]
     assert model(Features.stack([sample], torch.device("cpu")))[0, 1].item() < 0
+
+
+def test_restore_student(tmp_path: Path) -> None:
+    """Warm starts match a pinned student exactly and refuse a changed teacher or file."""
+    checkpoint = tmp_path / "student.pt"
+    source = ActionAdapter(16)
+    student = ActionAdapter(16)
+    torch.save(
+        {
+            "weights": source.state_dict(),
+            "actor_sha256": "base",
+            "teacher_sha256": "teacher",
+        },
+        checkpoint,
+    )
+    checksum = sha256(checkpoint)
+    restore_student(student, checkpoint, checksum, "base", "teacher")
+    torch.testing.assert_close(source.state_dict(), student.state_dict())
+    with pytest.raises(ValueError):
+        restore_student(student, checkpoint, checksum, "base", "other")
+    with pytest.raises(ValueError):
+        restore_student(student, checkpoint, "wrong", "base", "teacher")
+
+
+def test_separate_evidence(tmp_path: Path) -> None:
+    """Archive inputs only on training roads and raw camera evidence only in evaluation."""
+    train = tmp_path / "round-1"
+    eval_dir = tmp_path / "evaluation"
+    train.mkdir()
+    eval_dir.mkdir()
+    frame = Image.new("RGB", (24, 16))
+    sample = Features(
+        torch.zeros(6, 64, 160, dtype=torch.uint8), torch.randn(16), torch.zeros(10)
+    )
+    driver = SimpleNamespace(inputs=[sample], history=[SimpleNamespace(images=[frame])])
+    archive_episode(driver, train, "case", True)
+    archive_episode(driver, eval_dir, "case", False)
+    train_features = torch.load(train / "case-features.pt", weights_only=True)
+    assert torch.equal(train_features["hidden"][0], sample.hidden)
+    assert not list(eval_dir.glob("*.pt"))
+    assert not list(train.rglob("*.jpg"))
+    assert (eval_dir / "case" / "0000.jpg").is_file()

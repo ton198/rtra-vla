@@ -164,6 +164,7 @@ class Classroom:
             )
         lines(directory / f"{key}-student.jsonl", audit)
         driver.history[0].images[-1].save(directory / f"{key}.jpg", quality=90)
+        archive_episode(driver, directory, key, replay is not None)
         logger.info(
             "%s %s steps=%d teach=%d ok=%s peak=%.2f last=%.2f offset=%.3f gap=%s",
             directory.name,
@@ -190,6 +191,28 @@ class Classroom:
             ]
             scores[item.case.name] = summary(rows, self.course)
         return scores
+
+
+def archive_episode(
+    driver: LearnerDriver, directory: Path, key: str, training: bool
+) -> None:
+    """Keep teacher-labeled training features disjoint from closed-loop camera evidence."""
+    if training:
+        # Store CPU tensors without pickling application objects for later diagnostics.
+        features = Features.stack(driver.inputs, torch.device("cpu"))
+        torch.save(
+            {
+                "crops": features.crops,
+                "hidden": features.hidden,
+                "state": features.state,
+            },
+            directory / f"{key}-features.pt",
+        )
+    elif directory.name == "evaluation":
+        images = directory / key
+        images.mkdir()
+        for index, window in enumerate(driver.history):
+            window.images[-1].save(images / f"{index:04d}.jpg", quality=90)
 
 
 def ranking(results: dict) -> tuple[int, int, float]:

@@ -41,6 +41,8 @@ class Schedule:
     teacher_probability: list[float]
     selection_roads: int
     advanced: bool
+    initial_student: str | None = None
+    initial_sha256: str | None = None
 
     def __post_init__(self) -> None:
         """Reject invalid budgets, nonmonotone mixing and ambiguous lesson switches."""
@@ -49,11 +51,29 @@ class Schedule:
             for k in (self.seed, self.batch, self.updates, self.selection_roads)
         ):
             raise ValueError("Invalid integer budget")
+        if (self.initial_student is None) != (self.initial_sha256 is None):
+            raise ValueError("Pin both the starting student and its checksum")
         p = self.teacher_probability
         if not p or not all(0 <= x <= 1 for x in p) or p != sorted(p, reverse=True):
             raise ValueError("Teacher probability must decrease through the rounds")
         if type(self.advanced) is not bool or not 0 < self.learning_rate < 0.1:
             raise ValueError("Invalid learning rate or stage")
+
+
+def restore_student(
+    student: ActionAdapter,
+    checkpoint: Path,
+    checksum: str,
+    actor_sha256: str,
+    teacher_sha256: str,
+) -> None:
+    """Warm start only the camera head, verifying the frozen actor and label source."""
+    if sha256(checkpoint) != checksum:
+        raise ValueError(f"Wrong initial student checksum at {checkpoint}")
+    data = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    if data["actor_sha256"] != actor_sha256 or data["teacher_sha256"] != teacher_sha256:
+        raise ValueError("Initial student was trained with a different base or teacher")
+    student.load_state_dict(data["weights"], strict=True)
 
 
 def _rounds(room: Classroom, cfg: Schedule, pilot: Pilot, directory: Path) -> dict:
@@ -185,6 +205,14 @@ def run(root: Path, config: Path, run_id: str, port: int, smoke: bool) -> None:
         model.eval().requires_grad_(False)
         camera = Camera(model, collate, sft.frames)
         student = ActionAdapter(model.action_type.numel()).to(model.action_type.device)
+        if cfg.initial_student is not None:
+            restore_student(
+                student,
+                root / cfg.initial_student,
+                cfg.initial_sha256,
+                pilot.sha256,
+                cfg.sha256,
+            )
         privileged = Controller(teacher, TESLA)
         with CarlaWorld(
             port, pilot.dt, (sft.width, sft.height), pilot.timeout
