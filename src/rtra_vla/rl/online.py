@@ -51,6 +51,8 @@ def driving_reward(step: Transition) -> float:
 
 def _window(scene: int, past: list[Decision], obs: Observation, frames: int) -> Window:
     """Keep at most frames-1 prior completed decisions plus one reserved current slot."""
+    if obs.image is None:
+        raise ValueError("The vision policy requires a rendered RGB observation")
     start = max(0, len(past) + 1 - frames)
     blocks = [d.window for d in past[start:]]
     return Window(

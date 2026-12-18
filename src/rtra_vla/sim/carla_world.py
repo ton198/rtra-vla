@@ -61,9 +61,15 @@ class CarlaWorld:
     """One local synchronous world. Never attach to a running shared driving simulation."""
 
     def __init__(
-        self, port: int, dt: float, size: tuple[int, int], timeout: float
+        self,
+        port: int,
+        dt: float,
+        size: tuple[int, int] | None,
+        timeout: float,
+        *,
+        vehicle: str = "vehicle.tesla.model3",
     ) -> None:
-        """Connect to the dedicated instance and enumerate stable sorted spawn routes."""
+        """Enumerate stable spawns. Pass size=None for state-only physics without RGB."""
         self.client = carla.Client("127.0.0.1", port)
         self.client.set_timeout(timeout)
         self.timeout = timeout
@@ -84,19 +90,20 @@ class CarlaWorld:
             raise RuntimeError(f"No usable routes on {road.name}")
         self.dt = dt
         self.size = size
+        self.vehicle = vehicle
         self.launch_mps = 6.0
         self.lead_m = 13
         self.actors = ExitStack()
         self.ready = False
 
     def __enter__(self) -> Self:
-        """Switch to synchronous rendered ticks only in an empty world."""
+        """Switch to synchronous ticks only in an empty world."""
         if self.world.get_actors().filter("vehicle.*"):
             raise RuntimeError("Expected a dedicated empty CARLA world")
         self.original = self.world.get_settings()
         settings = self.world.get_settings()
         settings.synchronous_mode = True
-        settings.no_rendering_mode = False
+        settings.no_rendering_mode = self.size is None
         settings.fixed_delta_seconds = self.dt
         settings.substepping = True
         settings.max_substep_delta_time = 0.01
@@ -117,11 +124,17 @@ class CarlaWorld:
             self.world.apply_settings(self.original)
             self.ready = False
 
-    def _car(self, waypoint: carla.Waypoint) -> carla.Vehicle:
+    def _car(
+        self, waypoint: carla.Waypoint, lateral_m: float = 0, yaw_deg: float = 0
+    ) -> carla.Vehicle:
         """Place a deterministic vehicle slightly above the road surface."""
         pose = waypoint.transform
+        right = pose.get_right_vector()
+        pose.location.x += lateral_m * right.x
+        pose.location.y += lateral_m * right.y
         pose.location.z += 0.35
-        bp = self.world.get_blueprint_library().find("vehicle.tesla.model3")
+        pose.rotation.yaw += yaw_deg
+        bp = self.world.get_blueprint_library().find(self.vehicle)
         vehicle = self.world.spawn_actor(bp, pose)
         self.actors.callback(vehicle.destroy)
         return vehicle
@@ -159,8 +172,10 @@ class CarlaWorld:
             roads.append(first.road_id)
         return roads
 
-    def reset(self, seed: int) -> Observation:
-        """Start on route seed//2, with a parked lead vehicle for odd seeds only."""
+    def reset(
+        self, seed: int, *, lateral_m: float = 0, yaw_deg: float = 0
+    ) -> Observation:
+        """Offset ego from route seed//2 and create a parked lead for odd seeds only."""
         self.ready = False
         self.actors.close()
         self.world.tick(self.timeout)
@@ -169,22 +184,13 @@ class CarlaWorld:
             [[p.transform.location.x, p.transform.location.y] for p in route]
         )
         self.lane_width = min(p.lane_width for p in route)
-        self.ego = self._car(route[0])
+        self.ego = self._car(route[0], lateral_m, yaw_deg)
         self.lead = self._car(route[self.lead_m]) if seed % 2 else None
         if self.lead:
             self._submit(self.lead, carla.VehicleControl(hand_brake=True))
         bps = self.world.get_blueprint_library()
-        camera = bps.find("sensor.camera.rgb")
-        for key, value in zip(
-            ("image_size_x", "image_size_y", "fov"), (*self.size, 90), strict=True
-        ):
-            camera.set_attribute(key, str(value))
-        mount = carla.Transform(carla.Location(x=0.8, z=1.65))
-        sensor = self.world.spawn_actor(camera, mount, attach_to=self.ego)
-        self.actors.callback(sensor.destroy)
-        self.images = Queue()
-        sensor.listen(self.images.put)
-        self.actors.callback(sensor.stop)
+        if self.size is not None:
+            self._attach_camera(bps)
         contact = self.world.spawn_actor(
             bps.find("sensor.other.collision"), carla.Transform(), attach_to=self.ego
         )
@@ -213,10 +219,44 @@ class CarlaWorld:
         self.ready = True
         return obs
 
+    def _attach_camera(self, bps: carla.BlueprintLibrary) -> None:
+        """Bind the optional RGB stream to this episode's sensor queue."""
+        camera = bps.find("sensor.camera.rgb")
+        for key, value in zip(
+            ("image_size_x", "image_size_y", "fov"), (*self.size, 90), strict=True
+        ):
+            camera.set_attribute(key, str(value))
+        mount = carla.Transform(carla.Location(x=0.8, z=1.65))
+        sensor = self.world.spawn_actor(camera, mount, attach_to=self.ego)
+        self.actors.callback(sensor.destroy)
+        self.images = Queue()
+        sensor.listen(self.images.put)
+        self.actors.callback(sensor.stop)
+
+    def drive_lead(self, throttle: float, brake: float) -> None:
+        """Release the parked lead and submit its next command before the ego tick."""
+        if self.lead is None or not self.ready:
+            raise RuntimeError("A live lead vehicle is required")
+        self._submit(self.lead, carla.VehicleControl(throttle=throttle, brake=brake))
+
+    def clearance(self) -> float | None:
+        """Estimate bumper clearance in metres for two aligned vehicles."""
+        if self.lead is None:
+            return None
+        return (
+            self.ego.get_location().distance(self.lead.get_location())
+            - self.ego.bounding_box.extent.x
+            - self.lead.bounding_box.extent.x
+        )
+
     def _advance(self) -> Observation:
-        """Read a matched camera and signed velocity from the same simulation frame."""
+        """Read any requested camera and signed velocity from the same simulation frame."""
         self.frame = self.world.tick(self.timeout)
-        image = _image(self.images, self.frame, self.timeout)
+        image = (
+            _image(self.images, self.frame, self.timeout)
+            if self.size is not None
+            else None
+        )
         speed = self.ego.get_velocity().dot(
             self.ego.get_transform().get_forward_vector()
         )
@@ -261,13 +301,6 @@ class CarlaWorld:
                 f"Unexpected control at frame {self.frame}: {command} vs {executed}"
             )
         along, offset = _projection(self.ego.get_location(), self.path)
-        clearance = None
-        if self.lead:
-            clearance = (
-                self.ego.get_location().distance(self.lead.get_location())
-                - self.ego.bounding_box.extent.x
-                - self.lead.bounding_box.extent.x
-            )
         result = Transition(
             obs,
             executed,
@@ -275,7 +308,7 @@ class CarlaWorld:
             offset,
             self.collided.is_set(),
             offset > self.lane_width / 2,
-            clearance,
+            self.clearance(),
         )
         self.progress = along
         self.ready = not result.done

@@ -10,9 +10,9 @@ from rtra_vla.data.schema import Action
 
 @dataclass(frozen=True)
 class Observation:
-    """Only camera RGB and signed m/s are exposed to the policy."""
+    """Signed m/s and optional camera RGB. State-only simulation omits the camera."""
 
-    image: Image.Image
+    image: Image.Image | None
     speed_mps: float
     frame: int
 
