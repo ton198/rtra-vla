@@ -57,6 +57,7 @@ def test_completed_student(tmp_path: Path) -> None:
         summary / "config.json",
         {
             "variant": "skill",
+            "schedule": {},
             "camera": plan.camera(),
             "simulation": plan.simulation(),
             "demonstrations": {"id": "demo"},
@@ -74,6 +75,11 @@ def test_completed_student(tmp_path: Path) -> None:
     assert current == plan and source["sha256"] == "weights"
     with pytest.raises(ValueError):
         evaluation_plan(path, tmp_path, False)
+    alternate = tmp_path / "net.toml"
+    alternate.write_text(f'base = "{path.resolve()}"\nactuation = "net"\n')
+    (tmp_path / "skill.txt").write_text(plan.sft.prompt)
+    with pytest.raises(ValueError, match="execution mode"):
+        evaluation_plan(alternate, tmp_path, True)
     save(summary / "run.json", {"run_id": tmp_path.name, "status": "running"})
     with pytest.raises(ValueError):
         evaluation_plan(path, tmp_path, True)

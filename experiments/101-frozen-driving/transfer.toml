@@ -1,0 +1,5 @@
+# Town01 only. Take alternating roads from the first sixteen distinct straight-road
+# IDs encountered in scene order and reserve the seventeenth for integration.
+map_name = "Town01"
+scenes = [0, 46, 68, 94, 98, 102, 146, 312]
+smoke_scene = 346

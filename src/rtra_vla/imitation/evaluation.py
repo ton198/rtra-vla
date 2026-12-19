@@ -14,7 +14,7 @@ from rtra_vla.data.storage import save, write_text
 from rtra_vla.planner.controls import exclusive_pedals
 from rtra_vla.planner.record import trial
 
-from .config import Plan
+from .config import Plan, Schedule
 from .episodes import autonomous
 from .experiment import load_camera, open_course
 from .training import fingerprint, restore
@@ -34,6 +34,10 @@ def evaluation_plan(path: Path, source: Path, smoke: bool) -> tuple[Plan, dict]:
     plan = Plan.load(path, cfg["variant"], smoke)
     if cfg["simulation"] != plan.simulation() or cfg["camera"] != plan.camera():
         raise ValueError("Source camera or simulation contract mismatch")
+    # Initial checkpoints always submitted the decoded controls directly.
+    actuation = cfg["schedule"].get("actuation", Schedule.actuation)
+    if actuation != plan.schedule.actuation:
+        raise ValueError("Source execution mode mismatch")
     metrics = json.loads((summary / "metrics.json").read_text())
     selected = metrics["selected"]
     if metrics["sha256"] != metrics["stages"][selected]["fit"]["sha256"]:

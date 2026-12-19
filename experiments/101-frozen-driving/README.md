@@ -98,3 +98,26 @@ done
 直路专家示范的转向绝对值平均小于 0.001。原提示在 35% 接管和零接管两轮采集时，专家对学生访问状态给出的转向绝对值均值分别达到 0.108 和 0.459。最后一轮出现了明显不同的纠偏标签分布。以上不能单独确定退化原因。
 
 本地固定指令试验 `20261219T045455Z-228b13d-s42-pedals` 共 24 次重置。原样回放逐步车速与清华记录一致。在训练路 0 和 6 上，详细 Skill 的 decoder 指令改用互斥踏板后，终速分别从 0.00 和 1.58 m/s 变为 5.00 和 5.01 m/s。原提示两条路分别从 0.00、4.49 变为 5.29、4.40 m/s。此处固定整段指令，后续闭环对照会逐帧重新生成。
+
+## 跨地图复验方案
+
+Town03 中共有 10 个不同 OpenDRIVE ID 满足当前单路直道过滤条件，训练和留出道路已覆盖全部 10 个。新地图只做独立复验。用原先选好的权重和对应提示词、滚动历史与执行模式，在 Town01 全程自主驾驶。每次测试在学生结束后才由专家独立重置同一组任务，检查新路线是否可解。专家的仿真状态输入、指令和图像都不用于选择学生、更新参数或干预学生。
+
+`transfer.toml` 固定场景与短测编号。按偶数场景升序保留每个直路 ID 第一次出现的位置，从前 16 条不同的路中隔一条取一条，选择第 1、3、5、7、9、11、13、15 条，第 17 条只做集成短测。正式道路 ID 为 15、5、24、2、4、6、1、19。道路编号只在各自地图内有意义。三关保持各回合的原判据，每关共 8 次重置，原先的 3/4 同比例换算为至少 6/8，仍要求零碰撞和零驶离。先确定 Town03 实验与模型，再运行 Town01。首轮和优化对照中的每种提示均使用各自的 `student.pt`，无跨阶段搜索。
+
+在空闲专用渲染实例上切换到 Town01。CONFIG 指向对应训练配置，SOURCE 为训练运行 ID。短测要另给短测来源和全新的 ID，命令末尾加 `--smoke`。
+
+```bash
+"$PYTHON" - "$PORT" <<'PY'
+import carla
+import sys
+
+client = carla.Client("127.0.0.1", int(sys.argv[1]))
+client.set_timeout(60.0)
+if client.get_world().get_actors().filter("vehicle.*"):
+    raise RuntimeError("Expected a dedicated empty server")
+client.load_world("Town01")
+PY
+"$PYTHON" scripts/evaluate_transfer.py "$ID" --source "$SOURCE" --port "$PORT" \
+  --config "$CONFIG" --roads experiments/101-frozen-driving/transfer.toml
+```
