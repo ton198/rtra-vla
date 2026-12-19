@@ -1,0 +1,4 @@
+# Unchanged autonomous data collection with deterministic PyTorch fitting kernels.
+# Pass an approach archive only to evaluate the already selected student.
+base = "autonomous.toml"
+deterministic_updates = true

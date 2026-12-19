@@ -21,6 +21,10 @@ def main() -> None:
     parser.add_argument(
         "--demos", help="completed CARLA demonstration run ID for a student"
     )
+    parser.add_argument(
+        "--approaches",
+        help="paired CARLA ID for diagnostics, also used in training when pair_weight is set",
+    )
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
@@ -34,6 +38,7 @@ def main() -> None:
         args.variant,
         args.demos,
         args.smoke,
+        args.approaches,
     )
 
 

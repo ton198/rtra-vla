@@ -9,17 +9,12 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
-from rtra_vla.data.schema import Action
 from rtra_vla.data.storage import lines
 from rtra_vla.sim.interface import Observation
 
+from .pedals import brake_contrast, effort
 from .policy import Camera, Decision
 from .training import Sample
-
-
-def _effort(action: Action) -> float:
-    """Report throttle minus brake for comparison, with no actuator mapping."""
-    return action[1] - action[2]
 
 
 def _tokens(d: Decision) -> list[int]:
@@ -56,8 +51,8 @@ def _pair(
                 expected
             ):
                 raise RuntimeError("First frame must reproduce the other clip")
-    a = _effort(f.proposal) - _effort(closer.proposal)
-    b = _effort(farther.proposal) - _effort(n.proposal)
+    a = effort(f.proposal) - effort(closer.proposal)
+    b = effort(farther.proposal) - effort(n.proposal)
     return {
         "scene": scene,
         "step": step,
@@ -71,9 +66,9 @@ def _pair(
             "tokens": _tokens(farther),
             "student": farther.proposal,
         },
-        "brake_contrast": near.teacher[2] >= 0.1 > far.teacher[2],
-        "teacher_difference": _effort(far.teacher) - _effort(near.teacher),
-        "student_difference": _effort(f.proposal) - _effort(n.proposal),
+        "brake_contrast": brake_contrast(far.teacher, near.teacher),
+        "teacher_difference": effort(far.teacher) - effort(near.teacher),
+        "student_difference": effort(f.proposal) - effort(n.proposal),
         "image_difference": (a + b) / 2,
         "changed_text": int(_tokens(f) != _tokens(closer))
         + int(_tokens(n) != _tokens(farther)),

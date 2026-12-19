@@ -13,7 +13,7 @@ from rtra_vla.rl.carla_experiment import Pilot
 from rtra_vla.sft.config import Config
 from rtra_vla.sft.windows import validate_question
 
-from .training import Budget, validate_logits
+from .training import Budget, pairs_per_batch, validate_logits, validate_pair_weight
 
 VARIANTS = ("demonstrate", "original", "skill", "focused")
 
@@ -51,6 +51,8 @@ class Schedule:
     initial_logits: list[float] | None = None
     actuation: str = "raw"
     focus: Focus | None = None
+    pair_weight: float | None = None
+    deterministic_updates: bool = False
 
     def __post_init__(self) -> None:
         """Enforce the frozen encoder warmup and a final autonomous aggregation round."""
@@ -58,6 +60,7 @@ class Schedule:
             type(self.seed) is not int
             or self.seed < 0
             or type(self.advanced) is not bool
+            or type(self.deterministic_updates) is not bool
         ):
             raise ValueError("Invalid seed or stage")
         if type(self.selection_roads) is not int or self.selection_roads < 1:
@@ -71,6 +74,10 @@ class Schedule:
             validate_logits(self.initial_logits)
         if self.actuation not in ("raw", "net"):
             raise ValueError("Actuation must be raw or net")
+        if self.pair_weight is not None:
+            validate_pair_weight(self.pair_weight)
+            for budget in (self.warmup, self.joint, self.aggregate):
+                pairs_per_batch(budget.batch)
         p = self.teacher_probability
         if (
             not p

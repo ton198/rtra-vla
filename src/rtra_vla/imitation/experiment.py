@@ -2,6 +2,7 @@
 
 Select action weights on training roads before opening any held-out recordings.
 Keep every stage for planned comparisons of autonomous behavior and matched states.
+Optional matched approaches supply real training-only control prefixes.
 """
 
 import json
@@ -28,10 +29,17 @@ from rtra_vla.sft.experiment import load_model
 from rtra_vla.sft.windows import Collator
 from rtra_vla.sim.carla_world import CarlaWorld
 
+from .approaches import assess_approaches, paired_replay
 from .config import Plan
 from .episodes import Circuit, autonomous, collect, compare, replay_demonstrations
 from .policy import Camera
-from .training import fit, initialize_output, restore
+from .training import (
+    MatchedPairs,
+    deterministic_kernels,
+    fit,
+    initialize_output,
+    restore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +63,33 @@ def demonstration_source(path: Path, plan: Plan) -> dict:
     }
 
 
+def _paired_source(path: Path, plan: Plan, demonstrations: dict) -> dict:
+    """Pin a verified training-only archive to the same CARLA setup and expert drives."""
+    summary = path / "summary"
+    run = json.loads((summary / "run.json").read_text())
+    cfg = json.loads((summary / "config.json").read_text())
+    if (
+        run["status"] != "success"
+        or run["run_id"] != path.name
+        or cfg.get("variant") != "approaches"
+        or cfg["simulation"] != plan.simulation()
+        or cfg["demonstrations"] != demonstrations
+    ):
+        raise ValueError(f"Unexpected matched recording source {path}")
+    return {
+        "id": path.name,
+        "git_sha": run["git_sha"],
+        "manifest_sha256": sha256(summary / "metrics.json"),
+    }
+
+
 def _train(
-    plan: Plan, room: Circuit, camera: Camera, demos: Path, directory: Path
+    plan: Plan,
+    room: Circuit,
+    camera: Camera,
+    demos: Path,
+    directory: Path,
+    approaches: Path | None,
 ) -> dict:
     """Warm up, train through action history, then aggregate labels from visited states."""
     cfg = plan.schedule
@@ -74,6 +107,13 @@ def _train(
         for i, p in enumerate(cfg.teacher_probability, 1)
     )
     metrics = {"initial": compare(data), "stages": stages, "excluded": 0}
+    pairs = None
+    if approaches is not None and cfg.pair_weight is not None:
+        replay = paired_replay(
+            camera, data, scenes, room.exercises, approaches, outputs / "paired-initial"
+        )
+        pairs = MatchedPairs(replay.examples, cfg.pair_weight)
+        metrics["paired_initial"] = replay.scores
     for index, (name, budget, probability) in enumerate(schedule):
         stage = {"teacher_probability": probability}
         if probability is not None:
@@ -87,15 +127,17 @@ def _train(
             )
             stage["collection"] = {"results": results, "actions": compare(samples)}
             data.extend(samples)
-        stage["fit"] = fit(
-            camera,
-            data,
-            budget,
-            rng,
-            plan.sft.clip_norm,
-            checkpoints / f"{name}.pt",
-            plan.sft.prompt,
-        )
+        with deterministic_kernels(cfg.deterministic_updates):
+            stage["fit"] = fit(
+                camera,
+                data,
+                budget,
+                rng,
+                plan.sft.clip_norm,
+                checkpoints / f"{name}.pt",
+                plan.sft.prompt,
+                pairs,
+            )
         stage["selection"] = autonomous(
             room,
             camera,
@@ -195,6 +237,17 @@ def _report(run_id: str, variant: str, metrics: dict, smoke: bool) -> str:
         lines.append(
             f"| {name} | {stage['matched']['normalized_mae']:.5f} | {stats[0]}/{stats[1]} | {stats[2]} | {stats[3]} |"
         )
+    if "paired_selected" in metrics:
+        lines.extend(
+            ["", "Matched training commands, recorded separately from held-out tests."]
+        )
+        for group, scores in metrics["paired_selected"].items():
+            if scores["pairs"]:
+                lines.append(
+                    f"- {group} on {scores['pairs']} pairs. Far minus near pedal effort "
+                    f"averaged {scores['student_difference']:.5f} for the student and "
+                    f"{scores['teacher_difference']:.5f} for the expert."
+                )
     lines.extend(
         [
             "",
@@ -251,6 +304,7 @@ def open_course(
             "train": train,
             "held_out": held,
             "cuda": torch.version.cuda,
+            "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
             "gpu_selection": os.environ.get("CUDA_VISIBLE_DEVICES"),
             "gpu": torch.cuda.get_device_name(),
             "transformers": transformers.__version__,
@@ -285,6 +339,7 @@ def run(
     variant: str,
     demos: str | None,
     smoke: bool,
+    paired_id: str | None = None,
 ) -> None:
     """Claim a new run, verify assets and conduct one camera course on a dedicated port."""
     if (variant == "demonstrate") != (demos is None):
@@ -293,6 +348,10 @@ def run(
         )
     plan = Plan.load(config, variant, smoke)
     cfg = plan.schedule
+    if cfg.pair_weight is not None and paired_id is None:
+        raise ValueError("Paired training requires --approaches")
+    if paired_id is not None and demos is None:
+        raise ValueError("Approach replay requires a student and its demonstrations")
     pilot = plan.pilot
     topic = config.resolve().parent.name
     settings = {
@@ -301,11 +360,18 @@ def run(
         "port": port,
         "schedule": asdict(cfg),
     }
+    approaches = None
     if demos is not None:
         source = root / "runs" / topic / Layout(root, demos).version
         settings.update(
             camera=plan.camera(), demonstrations=demonstration_source(source, plan)
         )
+        if paired_id is not None:
+            approaches = root / "runs" / topic / Layout(root, paired_id).version
+            settings["approaches"] = _paired_source(
+                approaches, plan, settings["demonstrations"]
+            )
+            settings["approaches"]["used_in_training"] = cfg.pair_weight is not None
     with trial(root, topic, run_id, settings, cfg.seed) as directory:
         camera = load_camera(root, plan) if demos is not None else None
         with open_course(root, plan, port, directory, camera) as room:
@@ -320,8 +386,18 @@ def run(
                     )
                     save(directory / "summary" / "metrics.json", metrics)
             else:
-                metrics = _train(plan, room, camera, source, directory)
+                metrics = _train(plan, room, camera, source, directory, approaches)
                 _evaluate(plan, room, camera, source, directory, metrics)
+                if approaches is not None:
+                    # _evaluate restores the locked student. Regenerate its own token history.
+                    metrics["paired_selected"] = assess_approaches(
+                        camera,
+                        source,
+                        approaches,
+                        room.exercises,
+                        pilot.train_scenes,
+                        directory / "artifacts",
+                    )
                 metrics["peak_memory_bytes"] = torch.cuda.max_memory_allocated()
             save(directory / "summary" / "metrics.json", metrics)
             write_text(

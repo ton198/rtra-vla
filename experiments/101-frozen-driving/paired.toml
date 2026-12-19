@@ -1,0 +1,4 @@
+# Add physically matched training drives and keep the ordinary imitation loss.
+# The independent fixed-state contrast in evaluate_history remains evaluation only.
+base = "deterministic.toml"
+pair_weight = 0.0

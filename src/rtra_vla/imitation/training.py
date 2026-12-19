@@ -2,11 +2,14 @@
 
 Generation and expert collection live outside this module. Only decoder warmup
 can reuse h10 directly. Joint updates replay the recorded token and action history.
+An optional matched batch contrasts two real drives with the same command prefix.
 """
 
 import hashlib
 import logging
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,9 +23,24 @@ from rtra_vla.data.tokenization import REVISION
 from rtra_vla.sft.evaluation import action_metrics
 from rtra_vla.sft.model import DrivingModel, action_losses, controls
 
+from .pedals import pedal_difference_loss
 from .policy import Camera, Decision
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def deterministic_kernels(deterministic: bool) -> Iterator[None]:
+    """Optionally require deterministic kernels during fitting and restore global settings."""
+    if not deterministic:
+        yield
+        return
+    previous = torch.get_deterministic_debug_mode()
+    try:
+        torch.use_deterministic_algorithms(True)
+        yield
+    finally:
+        torch.set_deterministic_debug_mode(previous)
 
 
 @dataclass(frozen=True)
@@ -32,6 +50,38 @@ class Sample:
     clip: str
     decision: Decision
     teacher: Action
+
+
+def validate_pair_weight(weight: float) -> None:
+    """Accept zero as the ordinary-loss control under the exact same paired sampler."""
+    if type(weight) not in (float, int) or not math.isfinite(weight) or weight < 0:
+        raise ValueError("Expected a finite nonnegative contrast weight")
+
+
+def pairs_per_batch(size: int) -> int:
+    """Reserve half the batch for complete pairs, two positions per pair."""
+    if size < 4 or size % 4:
+        raise ValueError("Matched minibatch size must be divisible by four")
+    return size // 4
+
+
+@dataclass(frozen=True)
+class MatchedPairs:
+    """Each original example is already in the regular pool. Its second drive is extra."""
+
+    examples: list[tuple[Sample, Sample]]
+    weight: float
+
+    def __post_init__(self) -> None:
+        """Require actual pairs even when computing the zero-contrast control."""
+        if not self.examples:
+            raise ValueError("Expected matched recordings")
+        validate_pair_weight(self.weight)
+
+    def draw(self, count: int, rng: np.random.Generator) -> list[Sample]:
+        """Keep both members of a uniformly sampled pair adjacent in the minibatch."""
+        indices = rng.integers(0, len(self.examples), count)
+        return [item for i in indices for item in self.examples[i]]
 
 
 @dataclass(frozen=True)
@@ -167,8 +217,9 @@ def fit(
     clip_norm: float,
     checkpoint: Path,
     prompt: str,
+    pairs: MatchedPairs | None = None,
 ) -> dict:
-    """Train one fixed-budget stage, record gradient and fit diagnostics and publish weights."""
+    """Fit one stage. When supplied, pairs occupy half of each fixed-size minibatch."""
     if (
         not data
         or checkpoint.exists()
@@ -176,6 +227,10 @@ def fit(
         or clip_norm <= 0
     ):
         raise ValueError("Need fresh output, positive clipping and training examples")
+    pair_count = pairs_per_batch(budget.batch) if pairs is not None else 0
+    evaluation = (
+        data if pairs is None else data + [other for _, other in pairs.examples]
+    )
     model = camera.model
     joint = budget.encoder_lr > 0
     model.project.requires_grad_(joint)
@@ -189,25 +244,33 @@ def fit(
     optimizer = torch.optim.AdamW(groups)
     peaks = [group["lr"] for group in optimizer.param_groups]
     before = fingerprint(model)
-    start = score(camera, data, budget)
+    start = score(camera, evaluation, budget)
     logger.info(
         "%s start frames=%d MAE=%.5f MSE=%.5f",
         checkpoint.stem,
-        len(data),
+        len(evaluation),
         start["normalized_mae"],
         start["mse"],
     )
     trace = []
+    contrasts = []
     for i in range(budget.updates):
         multiplier = budget.multiplier(i)
         for group, peak in zip(optimizer.param_groups, peaks, strict=True):
             group["lr"] = peak * multiplier
-        indices = rng.integers(0, len(data), budget.batch)
-        batch = [data[index] for index in indices]
+        indices = rng.integers(0, len(data), budget.batch - 2 * pair_count)
+        batch = pairs.draw(pair_count, rng) if pairs is not None else []
+        batch.extend(data[index] for index in indices)
         model.zero_grad(set_to_none=True)
         prediction = _prediction(camera, batch, joint)
         target = prediction.new_tensor([s.teacher for s in batch])
         objective = action_losses(prediction, target).sum()
+        if pairs is not None:
+            delta = pedal_difference_loss(
+                prediction[: 2 * pair_count], target[: 2 * pair_count]
+            )
+            contrasts.append(delta.detach())
+            objective = objective + pairs.weight * delta
         objective.backward()
         trace.append(
             torch.stack(
@@ -233,7 +296,7 @@ def fit(
         or (before["encoder"] != after["encoder"]) != joint
     ):
         raise RuntimeError("Unexpected action parameter changes")
-    end = score(camera, data, budget)
+    end = score(camera, evaluation, budget)
     logger.info(
         "%s end MAE=%.5f MSE=%.5f", checkpoint.stem, end["normalized_mae"], end["mse"]
     )
@@ -253,7 +316,12 @@ def fit(
     )
     means = torch.stack(trace).mean(0).tolist()
     return {
-        "samples": len(data),
+        "samples": len(evaluation),
+        "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
+        "pairs_per_batch": pair_count,
+        "mean_difference_mse": torch.stack(contrasts).mean().item()
+        if contrasts
+        else None,
         "updates": budget.updates,
         "start": start,
         "end": end,

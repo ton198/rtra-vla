@@ -1,0 +1,3 @@
+# Use the paired minibatches with one additional difference loss on the two pedals.
+base = "paired.toml"
+pair_weight = 0.5

@@ -2,6 +2,7 @@
 
 The base planner records state and supervision independently of the camera policy.
 Training and held-out evaluation each have an explicit set of allowed scenes.
+Fixed-command recordings use the same camera replay after their own validation.
 """
 
 import json
@@ -111,7 +112,7 @@ class Circuit:
 def _trace(
     camera: Camera, history: list[Decision], ticks: list[dict], path: Path
 ) -> list[Sample]:
-    """Pair post-decision labels, check actual receipts and save generated IDs and text."""
+    """Pair labels with verified receipts. Each recording source checks who commanded them."""
     records = []
     samples = []
     for i, (d, tick) in enumerate(zip(history, ticks, strict=True)):
@@ -126,9 +127,6 @@ def _trace(
             )
         ):
             raise ValueError(f"Misaligned trajectory at {path} step {i}")
-        expected = tick["teacher"] if tick["teacher_controlled"] else list(d.request)
-        if expected != tick["command"]:
-            raise ValueError(f"Unexpected command at {path} step {i}")
         tokens = obs.decisions[-1].tolist()
         records.append(
             {
@@ -145,10 +143,19 @@ def _trace(
     return samples
 
 
-def _read_episode(
+@dataclass(frozen=True)
+class Recording:
+    """One aligned clip with uint8 CPU RGB [time,height,width,3] and CARLA ticks."""
+
+    name: str
+    ticks: list[dict]
+    rgb: np.ndarray
+
+
+def read_recording(
     source: Path, name: str, manifest: dict, size: tuple[int, int]
-) -> tuple[list[dict], np.ndarray]:
-    """Verify an immutable teacher recording before using its images or past receipts."""
+) -> Recording:
+    """Verify the file hashes and dimensions before a source-specific command check."""
     record = manifest[name]
     rgb = source / f"{name}.npy"
     labels = source / f"{name}.jsonl"
@@ -161,10 +168,39 @@ def _read_episode(
         or len(ticks) != record["steps"]
         or pixels.shape != (len(ticks), size[1], size[0], 3)
         or pixels.dtype != np.uint8
-        or not all(row["teacher_controlled"] for row in ticks)
     ):
-        raise ValueError(f"Invalid teacher trajectory at {source}/{name}")
-    return ticks, pixels
+        raise ValueError(f"Invalid trajectory at {source}/{name}")
+    return Recording(name, ticks, pixels)
+
+
+def replay_recordings(
+    camera: Camera, recordings: list[Recording], destination: Path
+) -> list[Sample]:
+    """Replay validated clips in parallel, writing only actual receipts after each h10."""
+    histories: list[list[Decision]] = [[] for _ in recordings]
+    for t in range(max(len(r.ticks) for r in recordings)):
+        active = [i for i, r in enumerate(recordings) if t < len(r.ticks)]
+        observations = []
+        for i in active:
+            clip = recordings[i]
+            row = clip.ticks[t]
+            observations.append(
+                Observation(
+                    Image.fromarray(clip.rgb[t]), row["speed_mps"], row["frame"]
+                )
+            )
+        decisions = camera.decide([histories[i] for i in active], observations)
+        for i, current in zip(active, decisions, strict=True):
+            current.window.actions[-1] = torch.tensor(
+                recordings[i].ticks[t]["executed"]
+            )
+            histories[i].append(current)
+    result = []
+    for clip, history in zip(recordings, histories, strict=True):
+        result.extend(
+            _trace(camera, history, clip.ticks, destination / f"{clip.name}.jsonl")
+        )
+    return result
 
 
 def replay_demonstrations(
@@ -187,27 +223,16 @@ def replay_demonstrations(
     result = []
     for item in exercises:
         names = [f"{scene}-{item.case.name}" for scene in scenes]
-        episodes = [
-            _read_episode(source, key, manifest, camera.collate.size) for key in names
+        clips = [
+            read_recording(source, key, manifest, camera.collate.size) for key in names
         ]
-        histories = [[] for _ in names]
-        for t in range(max(len(ticks) for ticks, _ in episodes)):
-            active = [i for i, (ticks, _) in enumerate(episodes) if t < len(ticks)]
-            observations = []
-            for i in active:
-                ticks, frames = episodes[i]
-                row = ticks[t]
-                observations.append(
-                    Observation(
-                        Image.fromarray(frames[t]), row["speed_mps"], row["frame"]
-                    )
-                )
-            decisions = camera.decide([histories[i] for i in active], observations)
-            for i, current in zip(active, decisions, strict=True):
-                current.window.actions[-1] = torch.tensor(episodes[i][0][t]["executed"])
-                histories[i].append(current)
-        for key, history, (ticks, _) in zip(names, histories, episodes, strict=True):
-            result.extend(_trace(camera, history, ticks, destination / f"{key}.jsonl"))
+        for clip in clips:
+            if any(
+                not t["teacher_controlled"] or t["command"] != t["teacher"]
+                for t in clip.ticks
+            ):
+                raise ValueError(f"Unexpected command in demonstration {clip.name}")
+        result.extend(replay_recordings(camera, clips, destination))
         logger.info("Replay %s %s cumulative=%d", split, item.case.name, len(result))
     return result
 
@@ -272,6 +297,12 @@ def collect(
                 : len(ticks)
             ] or driver.pending is not None:
                 raise RuntimeError(f"Unexpected takeover or missing receipt at {key}")
+            for d, tick in zip(driver.history, ticks, strict=True):
+                expected = (
+                    tick["teacher"] if tick["teacher_controlled"] else list(d.request)
+                )
+                if expected != tick["command"]:
+                    raise ValueError(f"Unexpected command in {key} at frame {d.frame}")
             samples.extend(
                 _trace(
                     camera, driver.history, ticks, destination / f"{key}-student.jsonl"

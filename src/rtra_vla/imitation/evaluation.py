@@ -40,6 +40,13 @@ def evaluation_plan(path: Path, source: Path, smoke: bool) -> tuple[Plan, dict]:
         raise ValueError("Source execution mode mismatch")
     if cfg["schedule"]["teacher_probability"] != plan.schedule.teacher_probability:
         raise ValueError("Source intervention schedule mismatch")
+    if cfg["schedule"].get("pair_weight") != plan.schedule.pair_weight:
+        raise ValueError("Source paired training condition mismatch")
+    if (
+        cfg["schedule"].get("deterministic_updates", Schedule.deterministic_updates)
+        != plan.schedule.deterministic_updates
+    ):
+        raise ValueError("Source update mode mismatch")
     metrics = json.loads((summary / "metrics.json").read_text())
     selected = metrics["selected"]
     if metrics["sha256"] != metrics["stages"][selected]["fit"]["sha256"]:
