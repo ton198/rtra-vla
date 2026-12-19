@@ -18,9 +18,10 @@ from rtra_vla.imitation.history import history_delta
 from tests.imitation.test_policy import camera_fixture, observation
 
 
-def test_omit_only_prior_text() -> None:
-    """Change prior text, then a receipt and a prior image, and check which affect h10."""
-    camera = replace(camera_fixture(), frames=3)
+@pytest.mark.parametrize("width", [10, 32, 64])
+def test_omit_only_prior_text(width: int) -> None:
+    """Change prior text, then a receipt and a prior image, and check which affect hK."""
+    camera = replace(camera_fixture(), frames=3, decision_tokens=width)
     independent = replace(camera, history_text=False)
     first = camera.decide([[]], [observation(1)])[0]
     control = independent.decide([[]], [observation(1)])[0]
@@ -31,7 +32,7 @@ def test_omit_only_prior_text() -> None:
     now = observation(3)
     normal = camera.decide([past], [now])[0]
     actual = independent.decide([past], [now])[0]
-    assert actual.window.decisions.shape == (3, 10)
+    assert actual.window.decisions.shape == (3, width)
     assert torch.equal(normal.window.actions, actual.window.actions)
     assert actual.window.speeds == normal.window.speeds
     for d in past:
@@ -79,3 +80,18 @@ def test_compare_history(tmp_path: Path) -> None:
     lines(b / "teacher.jsonl", [first, {**second, "frame": 22}])
     with pytest.raises(ValueError, match="Different history"):
         history_delta(a, b)
+
+
+def test_decision_width() -> None:
+    """Long decoding retains the native prefix and cannot leak into training."""
+    camera = camera_fixture()
+    with pytest.raises(ValueError, match="positive"):
+        replace(camera, decision_tokens=0)
+    long = replace(camera, decision_tokens=32)
+    first = camera.decide([[]], [observation(1)])[0]
+    extended = long.decide([[]], [observation(1)])[0]
+    assert torch.equal(first.window.decisions, extended.window.decisions[:, :10])
+    with pytest.raises(ValueError, match="consistent"):
+        long.decide([[first]], [observation(2)])
+    with pytest.raises(ValueError, match="inference only"):
+        long.replay([extended])

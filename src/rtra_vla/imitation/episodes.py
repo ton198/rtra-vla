@@ -176,7 +176,7 @@ def read_recording(
 def replay_recordings(
     camera: Camera, recordings: list[Recording], destination: Path
 ) -> list[Sample]:
-    """Replay validated clips in parallel, writing only actual receipts after each h10."""
+    """Replay validated clips in parallel, writing only actual receipts after each decision."""
     histories: list[list[Decision]] = [[] for _ in recordings]
     for t in range(max(len(r.ticks) for r in recordings)):
         active = [i for i, r in enumerate(recordings) if t < len(r.ticks)]

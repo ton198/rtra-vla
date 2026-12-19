@@ -191,8 +191,12 @@ class DrivingModel(nn.Module):
         x: Inputs,
         readouts: list[int],
         choose: Callable[[Tensor], Tensor] | None = None,
+        *,
+        decision_tokens: int = BUDGET,
     ) -> tuple[Tensor, Tensor]:
         """Return [B,T,K] IDs and [B,T,D] hK. Choose maps masked [B,V] logits to [B,1] IDs."""
+        if type(decision_tokens) is not int or decision_tokens < 1:
+            raise ValueError("Need a positive number of decision tokens")
         cache = None
         start = 0
         tokens = []
@@ -200,7 +204,9 @@ class DrivingModel(nn.Module):
         # Each native DeepStack row corresponds to one flattened image position.
         columns = x.images.nonzero()[:, 1]
         for end in readouts:
-            stop = end - BUDGET + 1
+            stop = end - decision_tokens + 1
+            if stop <= start or end >= x.embeddings.shape[1]:
+                raise ValueError("Decision tokens do not fit the frame")
             selected = (columns >= start) & (columns < stop)
             out = self.base.model.language_model(
                 inputs_embeds=x.embeddings[:, start:stop],

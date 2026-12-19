@@ -50,20 +50,32 @@ def driving_reward(step: Transition) -> float:
 
 
 def frame_window(
-    scene: str, past: list[Window], obs: Observation, frames: int
+    scene: str,
+    past: list[Window],
+    obs: Observation,
+    frames: int,
+    *,
+    decision_tokens: int = BUDGET,
 ) -> Window:
-    """Keep at most frames-1 prior completed decisions plus one reserved current slot."""
+    """Reserve K current token slots after at most frames-1 completed decisions of equal width."""
     if obs.image is None:
         raise ValueError("The vision policy requires a rendered RGB observation")
     start = max(0, len(past) + 1 - frames)
     blocks = past[start:]
+    if (
+        type(decision_tokens) is not int
+        or decision_tokens < 1
+        or any(w.decisions.size(-1) != decision_tokens for w in blocks)
+    ):
+        raise ValueError("Expected a consistent positive decision width")
     return Window(
         scene,
         start,
         [w.images[-1] for w in blocks] + [obs.image],
         [w.speeds[-1] for w in blocks] + [obs.speed_mps],
         torch.stack(
-            [w.decisions[-1] for w in blocks] + [torch.zeros(BUDGET, dtype=torch.long)]
+            [w.decisions[-1] for w in blocks]
+            + [torch.zeros(decision_tokens, dtype=torch.long)]
         ),
         torch.stack([w.actions[-1] for w in blocks] + [torch.zeros(4)]),
     )

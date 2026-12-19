@@ -28,7 +28,7 @@ class ImageTokens:
 
 @dataclass(frozen=True)
 class Decision:
-    """A single rolling prefix with its h10 [D], retaining shared frozen image rows."""
+    """A single rolling prefix with its hK [D], retaining shared frozen image rows."""
 
     frame: int
     window: Window
@@ -38,15 +38,17 @@ class Decision:
     request: Action
 
 
-def _omit_text(x: Inputs, readouts: list[int]) -> tuple[Inputs, int]:
+def _omit_text(
+    x: Inputs, readouts: list[int], decision_tokens: int
+) -> tuple[Inputs, int]:
     """Drop only completed decision IDs after M-RoPE construction, keeping all receipts.
 
     No visual slot is removed, so the flattened DeepStack rows keep their order.
-    The final frame still has the same ten generation positions.
+    The final frame still has the same K generation positions.
     """
     keep = list(range(x.embeddings.shape[1]))
     for end in reversed(readouts[:-1]):
-        del keep[end + 1 - BUDGET : end + 1]
+        del keep[end + 1 - decision_tokens : end + 1]
     indices = torch.tensor(keep, device=x.embeddings.device)
     reduced = replace(
         x,
@@ -54,7 +56,7 @@ def _omit_text(x: Inputs, readouts: list[int]) -> tuple[Inputs, int]:
         positions=x.positions.index_select(-1, indices),
         images=x.images.index_select(1, indices),
     )
-    return reduced, readouts[-1] - (len(readouts) - 1) * BUDGET
+    return reduced, readouts[-1] - (len(readouts) - 1) * decision_tokens
 
 
 @dataclass(frozen=True)
@@ -66,9 +68,12 @@ class Camera:
     frames: int
     actuator: Callable[[Action], Action] | None = None
     history_text: bool = True  # False is an inference-only control.
+    decision_tokens: int = BUDGET  # Nonstandard widths are inference only.
 
     def __post_init__(self) -> None:
         """Reject active adapters or an unfrozen backbone before any caching."""
+        if type(self.decision_tokens) is not int or self.decision_tokens < 1:
+            raise ValueError("Need a positive number of decision tokens")
         if self.frames < 2 or any(
             p.requires_grad or "lora_" in k
             for k, p in self.model.base.named_parameters()
@@ -99,11 +104,17 @@ class Camera:
     def decide(
         self, histories: list[list[Decision]], observations: list[Observation]
     ) -> list[Decision]:
-        """Generate the current ten IDs and h10 for one or more equally long prefixes."""
+        """Generate the current K IDs and hK for one or more equally long prefixes."""
         if not histories or len(histories) != len(observations):
             raise ValueError("One history is required per observation")
         windows = [
-            frame_window("camera", [d.window for d in past], obs, self.frames)
+            frame_window(
+                "camera",
+                [d.window for d in past],
+                obs,
+                self.frames,
+                decision_tokens=self.decision_tokens,
+            )
             for past, obs in zip(histories, observations, strict=True)
         ]
         if len({len(w.images) for w in windows}) != 1:
@@ -119,8 +130,8 @@ class Camera:
         x = self.model.prepare(batch, (layers[0], list(layers[1:])))
         last = batch.readouts[-1]
         if not self.history_text and len(batch.readouts) > 1:
-            x, last = _omit_text(x, batch.readouts)
-        ids, states = self.model.decode(x, [last])
+            x, last = _omit_text(x, batch.readouts, self.decision_tokens)
+        ids, states = self.model.decode(x, [last], decision_tokens=self.decision_tokens)
         # Keep both action interfaces in fp32 even when the frozen LM runs in bf16.
         hidden = states[:, 0].float()
         actions = controls(self.model.head(hidden)).tolist()
@@ -146,8 +157,8 @@ class Camera:
         Replay discrete tokens generated during collection. Never differentiate
         through argmax, reuse a detached h10, or supply today's expert as a prompt.
         """
-        if not self.history_text:
-            raise ValueError("History text ablation is inference only")
+        if not self.history_text or self.decision_tokens != BUDGET:
+            raise ValueError("Changing history text or token budget is inference only")
         batch, layers = self._inputs(
             [d.window for d in decisions], [im for d in decisions for im in d.images]
         )
