@@ -70,9 +70,28 @@ def test_prediction_without_examples() -> None:
     assert candidate.simulation() == original.simulation()
 
 
+def test_action_first_changes_only_the_question() -> None:
+    """Keep the same example-free Skill when asking for the speed decision first."""
+    original = Plan.load(CONFIG.with_name("no_examples.toml"), "focused", False)
+    candidate = Plan.load(CONFIG.with_name("action_first.toml"), "focused", False)
+    assert candidate.frame_question != original.frame_question
+    assert candidate.camera() == original.camera() | {
+        "frame_question": candidate.frame_question
+    }
+    assert (
+        replace(candidate.schedule, focus=original.schedule.focus) == original.schedule
+    )
+    assert candidate.simulation() == original.simulation()
+
+
 @pytest.mark.parametrize(
     "config",
-    [CONFIG, CONFIG.with_name("anticipate.toml"), CONFIG.with_name("no_examples.toml")],
+    [
+        CONFIG,
+        CONFIG.with_name("anticipate.toml"),
+        CONFIG.with_name("no_examples.toml"),
+        CONFIG.with_name("action_first.toml"),
+    ],
 )
 @pytest.mark.skipif(
     not os.environ.get("RTRA_REAL_TOKENIZER"), reason="requires the pinned processor"
@@ -81,7 +100,7 @@ def test_focus_framing(config: Path) -> None:
     """Keep the instruction once, a question per image, and exactly ten generated slots."""
     plan = Plan.load(config, "focused", False)
     root = home()
-    if config.name == "no_examples.toml":
+    if config.name in ("no_examples.toml", "action_first.toml"):
         ids = torch.arange(20).reshape(2, 10)
     else:
         student = load_student(root)

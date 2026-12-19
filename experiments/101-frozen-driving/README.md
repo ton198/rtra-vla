@@ -577,3 +577,5 @@ PYTHONPATH="$PWD/src" "$PYTHON" "$PROBE/artifacts/replay.py" "$NEW_ID"
 ### 去掉例句的对照
 
 用 `--variant focused --config experiments/101-frozen-driving/no_examples.toml` 选择[不带例句的 Skill](no_examples.txt)。从预测版系统提示中删掉示例说明和四条示例，保留驾驶规则、下一秒预测要求、逐帧问题和 10 个英文 token 的预算。每段从空历史开始，只回填本组生成的文字和真实执行回执。重点核对前车仍在视野中时，专家给油和制动两个阶段的文字及动作建议。
+
+另用 `--variant focused --config experiments/101-frozen-driving/action_first.toml` 仅替换无例句版的逐帧问题。先问当前纵向动作，再要求预判下一秒，观察 10 个 token 内能否给出决策。两组无例句配置共享同一份系统提示。

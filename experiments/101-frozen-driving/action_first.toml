@@ -1,0 +1,6 @@
+# Ask for a driving decision before a forecast, with no example responses.
+base = "no_examples.toml"
+
+[focus]
+skill = "no_examples.txt"
+question = "What should you do now: accelerate, maintain speed, slow down, brake or wait? Give the action first. Use your current speed and the lane ahead to predict the next second. If stopped and blocked, wait."
