@@ -54,7 +54,26 @@ def test_anticipation_changes_only_instructions() -> None:
     }
 
 
-@pytest.mark.parametrize("config", [CONFIG, CONFIG.with_name("anticipate.toml")])
+def test_prediction_without_examples() -> None:
+    """Only the worked examples may differ between the two prediction prompts."""
+    original = Plan.load(CONFIG.with_name("anticipate.toml"), "focused", False)
+    candidate = Plan.load(CONFIG.with_name("no_examples.toml"), "focused", False)
+    instructions, marker, examples = original.sft.prompt.partition(
+        "\n\nStyle examples only."
+    )
+    assert marker and examples
+    assert candidate.sft.prompt == instructions
+    assert candidate.camera() == original.camera() | {"prompt": instructions}
+    assert (
+        replace(candidate.schedule, focus=original.schedule.focus) == original.schedule
+    )
+    assert candidate.simulation() == original.simulation()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [CONFIG, CONFIG.with_name("anticipate.toml"), CONFIG.with_name("no_examples.toml")],
+)
 @pytest.mark.skipif(
     not os.environ.get("RTRA_REAL_TOKENIZER"), reason="requires the pinned processor"
 )
@@ -62,9 +81,13 @@ def test_focus_framing(config: Path) -> None:
     """Keep the instruction once, a question per image, and exactly ten generated slots."""
     plan = Plan.load(config, "focused", False)
     root = home()
-    student = load_student(root)
-    examples = [student.check(x) for x in plan.sft.prompt.splitlines()[-4:]]
-    assert all(x.error is None for x in examples)
+    if config.name == "no_examples.toml":
+        ids = torch.arange(20).reshape(2, 10)
+    else:
+        student = load_student(root)
+        examples = [student.check(x) for x in plan.sft.prompt.splitlines()[-4:]]
+        assert all(x.error is None for x in examples)
+        ids = torch.tensor([x.ids for x in examples[:2]])
     processor = AutoProcessor.from_pretrained(
         root / "models" / REVISION, local_files_only=True
     )
@@ -76,7 +99,6 @@ def test_focus_framing(config: Path) -> None:
         frame_question=plan.frame_question,
     )
     images = [Image.new("RGB", (plan.sft.width, plan.sft.height))] * 2
-    ids = torch.tensor([x.ids for x in examples[:2]])
     batch = collate([Window("focus", 0, images, [1.0, 2.0], ids, torch.zeros(2, 4))])
     text = processor.tokenizer.decode(batch.ids[0])
     assert text.count(plan.frame_question) == 2

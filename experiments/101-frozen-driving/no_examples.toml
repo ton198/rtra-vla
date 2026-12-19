@@ -1,0 +1,6 @@
+# Keep the prediction question and omit all example responses from the driving Skill.
+base = "anticipate.toml"
+
+[focus]
+skill = "no_examples.txt"
+question = "Identify the main foreground object at the center of this image. Read your speed and anticipate the next second. State what you should do next. If your speed is zero and a stopped car still blocks your lane, wait."
