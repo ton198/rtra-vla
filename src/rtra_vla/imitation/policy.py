@@ -5,14 +5,15 @@ runner separately obtains training labels after each command is chosen.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor
 
 from rtra_vla.data.schema import Action
+from rtra_vla.data.tokenization import BUDGET
 from rtra_vla.rl.online import frame_window
-from rtra_vla.sft.model import DrivingModel, controls
+from rtra_vla.sft.model import DrivingModel, Inputs, controls
 from rtra_vla.sft.windows import Batch, Collator, Window
 from rtra_vla.sim.interface import Observation
 
@@ -37,6 +38,25 @@ class Decision:
     request: Action
 
 
+def _omit_text(x: Inputs, readouts: list[int]) -> tuple[Inputs, int]:
+    """Drop only completed decision IDs after M-RoPE construction, keeping all receipts.
+
+    No visual slot is removed, so the flattened DeepStack rows keep their order.
+    The final frame still has the same ten generation positions.
+    """
+    keep = list(range(x.embeddings.shape[1]))
+    for end in reversed(readouts[:-1]):
+        del keep[end + 1 - BUDGET : end + 1]
+    indices = torch.tensor(keep, device=x.embeddings.device)
+    reduced = replace(
+        x,
+        embeddings=x.embeddings.index_select(1, indices),
+        positions=x.positions.index_select(-1, indices),
+        images=x.images.index_select(1, indices),
+    )
+    return reduced, readouts[-1] - (len(readouts) - 1) * BUDGET
+
+
 @dataclass(frozen=True)
 class Camera:
     """A native camera and two MLPs. Optional actuation sees only their physical output."""
@@ -45,6 +65,7 @@ class Camera:
     collate: Collator
     frames: int
     actuator: Callable[[Action], Action] | None = None
+    history_text: bool = True  # False is an inference-only control.
 
     def __post_init__(self) -> None:
         """Reject active adapters or an unfrozen backbone before any caching."""
@@ -96,7 +117,10 @@ class Camera:
             windows, [im for stream in streams for im in stream]
         )
         x = self.model.prepare(batch, (layers[0], list(layers[1:])))
-        ids, states = self.model.decode(x, batch.readouts[-1:])
+        last = batch.readouts[-1]
+        if not self.history_text and len(batch.readouts) > 1:
+            x, last = _omit_text(x, batch.readouts)
+        ids, states = self.model.decode(x, [last])
         # Keep both action interfaces in fp32 even when the frozen LM runs in bf16.
         hidden = states[:, 0].float()
         actions = controls(self.model.head(hidden)).tolist()
@@ -122,6 +146,8 @@ class Camera:
         Replay discrete tokens generated during collection. Never differentiate
         through argmax, reuse a detached h10, or supply today's expert as a prompt.
         """
+        if not self.history_text:
+            raise ValueError("History text ablation is inference only")
         batch, layers = self._inputs(
             [d.window for d in decisions], [im for d in decisions for im in d.images]
         )

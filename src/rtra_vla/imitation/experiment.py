@@ -36,7 +36,7 @@ from .training import fit, initialize_output, restore
 logger = logging.getLogger(__name__)
 
 
-def _source(path: Path, plan: Plan) -> dict:
+def demonstration_source(path: Path, plan: Plan) -> dict:
     """Require a completed teacher run with exactly matching CARLA settings and splits."""
     summary = path / "summary"
     info = json.loads((summary / "run.json").read_text())
@@ -303,7 +303,9 @@ def run(
     }
     if demos is not None:
         source = root / "runs" / topic / Layout(root, demos).version
-        settings.update(camera=plan.camera(), demonstrations=_source(source, plan))
+        settings.update(
+            camera=plan.camera(), demonstrations=demonstration_source(source, plan)
+        )
     with trial(root, topic, run_id, settings, cfg.seed) as directory:
         camera = load_camera(root, plan) if demos is not None else None
         with open_course(root, plan, port, directory, camera) as room:

@@ -1,0 +1,163 @@
+"""Diagnose action-history and language sensitivity on fixed CARLA expert recordings.
+
+All arms generate ten current tokens. Each gets the same previous RGBs, speeds
+and executed controls. Nothing is trained, selected or driven in this replay.
+"""
+
+import json
+import os
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+
+import torch
+
+from rtra_vla.data.schema import Layout
+from rtra_vla.data.storage import read, save, write_text
+from rtra_vla.planner.course import syllabus
+from rtra_vla.planner.record import trial
+
+from .episodes import compare, replay_demonstrations
+from .evaluation import evaluation_plan
+from .experiment import demonstration_source, load_camera
+from .policy import Camera
+from .training import fingerprint, restore
+
+
+def history_delta(reference: Path, candidate: Path) -> dict:
+    """Count changed ten-token sequences, rejecting shifted frames or changed first actions."""
+    paths = sorted(reference.glob("*.jsonl"))
+    if not paths or [p.name for p in paths] != sorted(
+        p.name for p in candidate.glob("*.jsonl")
+    ):
+        raise ValueError("Need exactly the same nonempty set of clips")
+    changed = actions = steps = 0
+    for path in paths:
+        before = read(path)
+        after = read(candidate / path.name)
+        # Earlier raw-only runs did not record a separate actuator request.
+        if (
+            not before
+            or not after
+            or any(
+                before[0][field] != after[0][field]
+                for field in ("tokens", "student", "history", "frame")
+            )
+            or before[0]["history"] != 1
+        ):
+            raise ValueError(f"First frame mismatch at {path}")
+        for old, new in zip(before, after, strict=True):
+            if (old["frame"], old["history"]) != (new["frame"], new["history"]):
+                raise ValueError(f"Different history at {path}")
+            if old["history"] > 1:
+                steps += 1
+                changed += old["tokens"] != new["tokens"]
+                actions += old["student"] != new["student"]
+    return {
+        "changed": changed,
+        "changed_actions": actions,
+        "with_history": steps,
+        "first_frames": len(paths),
+    }
+
+
+def _report(run_id: str, metrics: dict) -> str:
+    """Label the paired intervention as sensitivity of a fixed policy on expert states."""
+    rows = [
+        f"# {run_id}",
+        "",
+        "Identical expert observations and prior action receipts. No closed-loop driving.",
+        "Each change is applied alone. The decoder is held fixed in all arms.",
+        "",
+        "| Replay | Normalized MAE | Repeated text | Changed text versus full history |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for name, result in metrics["arms"].items():
+        score = result["actions"]
+        rows.append(
+            f"| {name} | {score['normalized_mae']:.5f} | {score['repeated']}/{score['with_history']} "
+            f"| {result['delta']['changed']}/{result['delta']['with_history']} |"
+        )
+    return "\n".join(rows) + "\n"
+
+
+def evaluate_history(
+    root: Path, config: Path, source_id: str, run_id: str, smoke: bool
+) -> None:
+    """Reproduce the locked model, omit only past text, then test its initial action encoder."""
+    topic = config.resolve().parent.name
+    parent = root / "runs" / topic
+    source = parent / Layout(root, source_id).version
+    plan, origin = evaluation_plan(config, source, smoke)
+    demos = parent / Layout(root, origin["demonstrations"]["id"]).version
+    if demonstration_source(demos, plan) != origin["demonstrations"]:
+        raise ValueError("Changed source demonstrations")
+    cfg = {
+        "source": origin,
+        "simulation": plan.simulation(),
+        "camera": plan.camera(),
+        "conditions": ["full", "no_past_text", "initial_encoder"],
+    }
+    with trial(root, topic, run_id, cfg, plan.schedule.seed) as directory:
+        camera = load_camera(root, plan)
+        camera.model.requires_grad_(False)
+        save(
+            directory / "summary/environment.json",
+            {
+                "cuda": torch.version.cuda,
+                "gpu": torch.cuda.get_device_name(),
+                "gpu_selection": os.environ.get("CUDA_VISIBLE_DEVICES"),
+                "replay_only": True,
+            },
+        )
+        summary = directory / "summary"
+        output = directory / "artifacts"
+        metrics = {"arms": {}, "excluded": 0}
+        exercises = syllabus(plan.pilot.course, plan.schedule.advanced)
+
+        def measure(name: str, policy: Camera) -> None:
+            """Replay the original held-out trajectories, then release their image tensors."""
+            path = output / name
+            samples = replay_demonstrations(
+                policy, demos, "held_out", plan.pilot.validation_scenes, exercises, path
+            )
+            metrics["arms"][name] = {
+                "parameters": fingerprint(policy.model),
+                "actions": compare(samples),
+                "delta": history_delta(output / "full", path),
+            }
+            save(summary / "metrics.json", metrics)
+
+        checkpoints = source / "checkpoints"
+        restore(checkpoints / "student.pt", origin["sha256"], camera, plan.sft.prompt)
+        selected = fingerprint(camera.model)
+        measure("full", camera)
+        previous = source / "artifacts" / f"teacher-test-{origin['selected']}"
+        expected = json.loads((source / "summary/metrics.json").read_text())
+        matched = expected["stages"][origin["selected"]]["matched"]
+        repeat = history_delta(previous, output / "full")
+        if (
+            repeat["changed"]
+            or repeat["changed_actions"]
+            or matched != metrics["arms"]["full"]["actions"]
+        ):
+            raise RuntimeError("Fixed replay differs from original matched evaluation")
+        measure("no_past_text", replace(camera, history_text=False))
+        if fingerprint(camera.model) != selected:
+            raise RuntimeError("Text intervention changed parameters")
+        head = deepcopy(camera.model.head.state_dict())
+        restore(
+            checkpoints / "decoder.pt",
+            origin["decoder_sha256"],
+            camera,
+            plan.sft.prompt,
+        )
+        camera.model.head.load_state_dict(head)
+        initial = expected["stages"]["decoder"]["fit"]["initial_parameters"]
+        if fingerprint(camera.model) != {
+            "encoder": initial["encoder"],
+            "decoder": selected["decoder"],
+        }:
+            raise RuntimeError("Expected the initial encoder and locked decoder")
+        measure("initial_encoder", camera)
+        write_text(summary / "report.md", _report(run_id, metrics))

@@ -121,3 +121,17 @@ PY
 "$PYTHON" scripts/evaluate_transfer.py "$ID" --source "$SOURCE" --port "$PORT" \
   --config "$CONFIG" --roads experiments/101-frozen-driving/transfer.toml
 ```
+
+## 固定专家录像中的因果对照
+
+`scripts/evaluate_history.py` 使用训练时已经校验过的同一份留出示范。各组都沿用训练路预选的动作头、同一窗口内的图像、车速、过去的真实动作以及每次重新生成的 10 个当前 token。这个诊断没有梯度、控制权或再选模。
+
+- `full` 先完整重现源运行中选定权重的同帧结果，逐帧比对 token 和原始动作。
+- `no_past_text` 保留全部视觉位置、车速、已执行动作、对话分隔符和原生 M-RoPE 位置编号，仅在预填充前移除过去输出的文本位置。当前生成照常进行。该条件只用于推理。
+- `initial_encoder` 重新保留历史文本，用预热结束时尚未更新的动作编码器及类型向量，加载预选动作头。核验两部分指纹。若选中了 decoder，本对照应完全相同。
+
+每个回合的首帧没有历史。三组的首帧文本与动作必须完全相同。后续比较同一专家状态上的动作误差和生成变化。恢复随机初始化的编码器可能破坏两端配合。这些干预只能检验当前模型对历史信息的敏感性，不能证明长期推理或闭环收益。CONFIG 和 SOURCE 对应同一个学生。短测追加 `--smoke`，使用相应短测来源。
+
+```bash
+"$PYTHON" scripts/evaluate_history.py "$ID" --source "$SOURCE" --config "$CONFIG"
+```

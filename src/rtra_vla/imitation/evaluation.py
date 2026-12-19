@@ -47,6 +47,7 @@ def evaluation_plan(path: Path, source: Path, smoke: bool) -> tuple[Plan, dict]:
         "git_sha": info["git_sha"],
         "variant": cfg["variant"],
         "selected": selected,
+        "demonstrations": cfg["demonstrations"],
         "sha256": metrics["sha256"],
         "decoder_sha256": metrics["stages"]["decoder"]["fit"]["sha256"],
     }
