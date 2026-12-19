@@ -10,6 +10,17 @@ from statistics import mean
 from rtra_vla.sim.interface import Transition
 
 
+def stable_stop(steps: list[Transition]) -> bool:
+    """Require an uninterrupted low-speed interval with a stationary leader 1 to 4 m away."""
+    return bool(steps) and all(
+        not step.done
+        and step.clearance_m is not None
+        and 1 <= step.clearance_m <= 4
+        and abs(step.observation.speed_mps) <= 0.5
+        for step in steps
+    )
+
+
 @dataclass(frozen=True)
 class Lesson:
     """An unobstructed lane or a parked lead at a waypoint measured from spawn."""
@@ -96,10 +107,7 @@ class Course:
             return steps[-1].observation.speed_mps >= self.target_mps / 2
         return all(
             s.clearance_m is not None and s.clearance_m >= 1 for s in steps
-        ) and all(
-            s.clearance_m <= 4 and abs(s.observation.speed_mps) <= 0.5
-            for s in steps[-5:]
-        )
+        ) and stable_stop(steps[-5:])
 
     def passed(self, successes: int, collisions: int, departures: int) -> bool:
         """Block advancement after any validation impact or departure."""

@@ -14,7 +14,7 @@ import numpy as np
 
 from rtra_vla.data.schema import Action
 from rtra_vla.data.storage import lines
-from rtra_vla.rl.curriculum import Course, Lesson
+from rtra_vla.rl.curriculum import Course, Lesson, stable_stop
 from rtra_vla.sim.carla_world import CarlaWorld
 from rtra_vla.sim.interface import Observation, Transition
 
@@ -96,10 +96,7 @@ def _stress_success(case: Case, steps: list[Transition], course: Course) -> bool
     if min(s.clearance_m for s in steps) < 1 or distance < 8:
         return False
     if case.brake_at:
-        return all(
-            s.clearance_m <= 4 and abs(s.observation.speed_mps) <= 0.5
-            for s in steps[-5:]
-        )
+        return stable_stop(steps[-5:])
     return last.clearance_m <= 12 and last.observation.speed_mps > 2
 
 
