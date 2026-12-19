@@ -38,12 +38,29 @@ def test_focused_condition() -> None:
         replace(focus.schedule.focus, question="<|im_end|>")
 
 
+def test_anticipation_changes_only_instructions() -> None:
+    """Keep the same driving task, observation window and action learning schedule."""
+    baseline = Plan.load(CONFIG, "focused", False)
+    candidate = Plan.load(CONFIG.with_name("anticipate.toml"), "focused", False)
+    assert candidate.frame_question != baseline.frame_question
+    assert candidate.sft.prompt != baseline.sft.prompt
+    assert (
+        replace(candidate.schedule, focus=baseline.schedule.focus) == baseline.schedule
+    )
+    assert candidate.simulation() == baseline.simulation()
+    assert candidate.camera() == baseline.camera() | {
+        "prompt": candidate.sft.prompt,
+        "frame_question": candidate.frame_question,
+    }
+
+
+@pytest.mark.parametrize("config", [CONFIG, CONFIG.with_name("anticipate.toml")])
 @pytest.mark.skipif(
     not os.environ.get("RTRA_REAL_TOKENIZER"), reason="requires the pinned processor"
 )
-def test_focus_framing() -> None:
+def test_focus_framing(config: Path) -> None:
     """Keep the instruction once, a question per image, and exactly ten generated slots."""
-    plan = Plan.load(CONFIG, "focused", False)
+    plan = Plan.load(config, "focused", False)
     root = home()
     student = load_student(root)
     examples = [student.check(x) for x in plan.sft.prompt.splitlines()[-4:]]
@@ -66,5 +83,6 @@ def test_focus_framing() -> None:
     assert text.count(plan.sft.prompt) == 1
     assert text.count("<|vision_end|>" + plan.frame_question + "\nSpeed: ") == 2
     for i, end in enumerate(batch.readouts):
+        assert f"{plan.frame_question}\nSpeed: {i + 1:+07.2f} m/s" in text
         assert torch.equal(batch.ids[0, end - 9 : end + 1], ids[i])
         assert batch.ids[0, end + 1] == collate.pad

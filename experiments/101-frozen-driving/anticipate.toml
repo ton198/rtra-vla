@@ -1,0 +1,6 @@
+# Forecast the next change in speed or gap with the existing focused camera.
+base = "steady.toml"
+
+[focus]
+skill = "anticipate.txt"
+question = "Identify the main foreground object at the center of this image. Read your speed and anticipate the next second. State what you should do next. If your speed is zero and a stopped car still blocks your lane, wait."
