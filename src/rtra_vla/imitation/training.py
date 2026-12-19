@@ -42,6 +42,7 @@ class Budget:
     batch: int
     head_lr: float
     encoder_lr: float
+    end_ratio: float = 1.0
 
     def __post_init__(self) -> None:
         """Reject invalid sample counts and learning rates at configuration load."""
@@ -49,8 +50,41 @@ class Budget:
             raise ValueError(
                 "Batch size and number of updates must be positive integers"
             )
-        if not (0 < self.head_lr < 0.1 and 0 <= self.encoder_lr < 0.1):
+        if not (
+            0 < self.head_lr < 0.1
+            and 0 <= self.encoder_lr < 0.1
+            and 0 < self.end_ratio <= 1
+        ):
             raise ValueError("Invalid learning rate")
+
+    def multiplier(self, index: int) -> float:
+        """Scale both rates by the same cosine with a configurable final fraction."""
+        if not 0 <= index < self.updates:
+            raise IndexError(index)
+        fraction = index / max(1, self.updates - 1)
+        return (
+            self.end_ratio
+            + (1 - self.end_ratio) * (1 + math.cos(math.pi * fraction)) / 2
+        )
+
+
+def validate_logits(logits: list[float]) -> None:
+    """Reject malformed physical-action logit priors before allocating a GPU."""
+    if (
+        not isinstance(logits, list)
+        or len(logits) != 4
+        or not all(type(z) in (int, float) and math.isfinite(z) for z in logits)
+    ):
+        raise ValueError("Expected four finite initial logits")
+
+
+@torch.no_grad()
+def initialize_output(model: DrivingModel, logits: list[float]) -> None:
+    """Start with constant prior logits. The entire two-layer decoder stays trainable."""
+    validate_logits(logits)
+    layer = model.head[-1]
+    layer.weight.zero_()
+    layer.bias.copy_(layer.bias.new_tensor(logits))
 
 
 def weights(model: DrivingModel) -> dict[str, Tensor]:
@@ -150,6 +184,7 @@ def fit(
     if joint:
         groups.append({"params": encoder, "lr": budget.encoder_lr})
     optimizer = torch.optim.AdamW(groups)
+    peaks = [group["lr"] for group in optimizer.param_groups]
     before = fingerprint(model)
     start = score(camera, data, budget)
     logger.info(
@@ -161,6 +196,9 @@ def fit(
     )
     trace = []
     for i in range(budget.updates):
+        multiplier = budget.multiplier(i)
+        for group, peak in zip(optimizer.param_groups, peaks, strict=True):
+            group["lr"] = peak * multiplier
         indices = rng.integers(0, len(data), budget.batch)
         batch = [data[index] for index in indices]
         model.zero_grad(set_to_none=True)
@@ -216,6 +254,7 @@ def fit(
         "start": start,
         "end": end,
         "mean_loss": means[0],
+        "final_rates": [group["lr"] for group in optimizer.param_groups],
         "head_gradient": means[1],
         "encoder_gradient": means[2],
         "initial_parameters": before,

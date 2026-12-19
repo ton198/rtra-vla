@@ -1,0 +1,12 @@
+# Preserve the original course and update counts. Only the last-layer start and LR schedule differ.
+base = "train.toml"
+initial_logits = [0.0, -0.5, -1.5, -3.0]
+
+[warmup]
+end_ratio = 0.025
+
+[joint]
+end_ratio = 0.025
+
+[aggregate]
+end_ratio = 0.025

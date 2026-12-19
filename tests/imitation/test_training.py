@@ -15,7 +15,14 @@ from rtra_vla.data.storage import lines, save
 from rtra_vla.imitation.config import Plan
 from rtra_vla.imitation.episodes import compare, replay_demonstrations
 from rtra_vla.imitation.policy import Driver
-from rtra_vla.imitation.training import Budget, Sample, fingerprint, fit, restore
+from rtra_vla.imitation.training import (
+    Budget,
+    Sample,
+    fingerprint,
+    fit,
+    initialize_output,
+    restore,
+)
 from rtra_vla.planner.course import syllabus
 from tests.imitation.test_policy import camera_fixture, observation
 
@@ -136,3 +143,41 @@ def test_paired_replay(tmp_path: Path) -> None:
         replay_demonstrations(
             camera, tmp_path, "train", [0], exercises, tmp_path / "changed"
         )
+
+
+def test_steady_schedule() -> None:
+    """A controlled optimizer change keeps raw actuation, prompt and update budgets fixed."""
+    control = Plan.load(CONFIG, "skill", False)
+    tuned = Plan.load(CONFIG.with_name("steady.toml"), "skill", False)
+    assert tuned.simulation() == control.simulation()
+    assert tuned.camera() == control.camera()
+    assert tuned.schedule.actuation == control.schedule.actuation == "raw"
+    assert control.schedule.initial_logits is None
+    for key in ("warmup", "joint", "aggregate"):
+        old = getattr(control.schedule, key)
+        new = getattr(tuned.schedule, key)
+        assert replace(new, end_ratio=1) == old
+        assert old.multiplier(old.updates - 1) == new.multiplier(0) == 1
+        assert new.multiplier(new.updates - 1) == pytest.approx(0.025)
+        assert (
+            new.multiplier(0)
+            > new.multiplier(new.updates // 2)
+            > new.multiplier(new.updates - 1)
+        )
+        with pytest.raises(IndexError):
+            new.multiplier(new.updates)
+    with pytest.raises(ValueError):
+        replace(control.schedule, actuation="controller")
+    with pytest.raises(ValueError):
+        replace(control.schedule, initial_logits=[float("nan")] * 4)
+    with pytest.raises(ValueError):
+        replace(control.schedule.warmup, end_ratio=1.01)
+    model = camera_fixture().model
+    before = fingerprint(model)
+    logits = tuned.schedule.initial_logits
+    initialize_output(model, logits)
+    torch.testing.assert_close(
+        model.head(torch.randn(3, 32)), torch.tensor(logits).expand(3, -1)
+    )
+    assert before["encoder"] == fingerprint(model)["encoder"]
+    assert all(p.requires_grad for p in model.head.parameters())

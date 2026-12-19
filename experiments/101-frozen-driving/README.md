@@ -53,3 +53,9 @@ done
 ```
 
 短测仅使用短测来源并加 `--smoke`。
+
+## 相同训练预算下的优化对照
+
+`steady.toml` 只覆盖 `train.toml` 中的初始化与学习率变化。前层与编码器仍按同一种子初始化，最后一层权重从 0 开始，四个初始 logit 为 0、−0.5、−1.5、−3。开始训练后整层都能更新。每阶段从既有峰值单独做余弦衰减，最后一步为峰值的 2.5%。训练帧和更新数、MSE 与 BCE、解码格式及评测规则保持不变。配置的 `actuation` 默认 `raw`，此对照保留原始四维输出。显式 `net` 才会在发给 CARLA 时抵消共同踏板分量。两种模式的损失和原始动作误差均使用未处理的模型输出。
+
+沿用同一份示范。在 `scripts/imitate.py` 的学生命令后追加 `--config experiments/101-frozen-driving/steady.toml`，用新 ID 各跑 `original` 和 `skill`。每次检查实际更新数和最后学习率。也可在 `scripts/evaluate_actuation.py` 指定相同配置，按源运行 ID 恢复。

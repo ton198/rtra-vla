@@ -21,7 +21,7 @@ from rtra_vla.data.schema import Layout
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.data.tokenization import REVISION
-from rtra_vla.planner.controls import TESLA, Controller
+from rtra_vla.planner.controls import TESLA, Controller, exclusive_pedals
 from rtra_vla.planner.course import ranking, syllabus
 from rtra_vla.planner.record import trial
 from rtra_vla.sft.experiment import load_model
@@ -30,7 +30,7 @@ from rtra_vla.sim.carla_world import CarlaWorld
 from .config import Plan
 from .episodes import Circuit, autonomous, collect, compare, replay_demonstrations
 from .policy import Camera
-from .training import fit, restore
+from .training import fit, initialize_output, restore
 
 logger = logging.getLogger(__name__)
 
@@ -208,9 +208,12 @@ def load_camera(root: Path, plan: Plan) -> Camera:
     """Load the pinned native weights and seeded action MLPs in decoder-only mode."""
     torch.manual_seed(plan.schedule.seed)
     model, collate = load_model(root / "models" / REVISION, plan.sft)
+    if plan.schedule.initial_logits is not None:
+        initialize_output(model, plan.schedule.initial_logits)
     model.project.requires_grad_(False)
     model.action_type.requires_grad_(False)
-    return Camera(model, collate, plan.sft.frames)
+    actuator = exclusive_pedals if plan.schedule.actuation == "net" else None
+    return Camera(model, collate, plan.sft.frames, actuator)
 
 
 @contextmanager

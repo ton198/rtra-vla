@@ -12,7 +12,7 @@ from rtra_vla.planner.controls import DT
 from rtra_vla.rl.carla_experiment import Pilot
 from rtra_vla.sft.config import Config
 
-from .training import Budget
+from .training import Budget, validate_logits
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,8 @@ class Schedule:
     warmup: Budget
     joint: Budget
     aggregate: Budget
+    initial_logits: list[float] | None = None
+    actuation: str = "raw"
 
     def __post_init__(self) -> None:
         """Enforce the frozen encoder warmup and a final autonomous aggregation round."""
@@ -47,6 +49,10 @@ class Schedule:
             or min(self.joint.encoder_lr, self.aggregate.encoder_lr) <= 0
         ):
             raise ValueError("Only decoder warmup must freeze the action encoder")
+        if self.initial_logits is not None:
+            validate_logits(self.initial_logits)
+        if self.actuation not in ("raw", "net"):
+            raise ValueError("Actuation must be raw or net")
         p = self.teacher_probability
         if (
             not p
@@ -71,6 +77,14 @@ class Plan:
         """Take the camera/MLP sizes and course only, dropping all parent weights."""
         with path.open("rb") as stream:
             fields = tomllib.load(stream)
+        # A single tracked base keeps the paired course and all optimizer budgets identical.
+        base = fields.pop("base", None)
+        if base is not None:
+            with (path.parent / base).open("rb") as stream:
+                defaults = tomllib.load(stream)
+            for key in ("warmup", "joint", "aggregate"):
+                fields[key] = defaults[key] | fields.get(key, {})
+            fields = defaults | fields
         for key in ("warmup", "joint", "aggregate"):
             fields[key] = Budget(**fields[key])
         cfg = Schedule(**fields)
