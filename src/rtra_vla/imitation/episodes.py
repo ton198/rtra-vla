@@ -126,7 +126,7 @@ def _trace(
             )
         ):
             raise ValueError(f"Misaligned trajectory at {path} step {i}")
-        expected = tick["teacher"] if tick["teacher_controlled"] else list(d.proposal)
+        expected = tick["teacher"] if tick["teacher_controlled"] else list(d.request)
         if expected != tick["command"]:
             raise ValueError(f"Unexpected command at {path} step {i}")
         tokens = obs.decisions[-1].tolist()
@@ -136,6 +136,7 @@ def _trace(
                 "tokens": tokens,
                 "text": camera.collate.processor.tokenizer.decode(tokens),
                 "student": d.proposal,
+                "request": d.request,
                 "history": len(obs.images),
             }
         )
@@ -216,6 +217,11 @@ def compare(data: list[Sample]) -> dict:
     actions = torch.tensor([s.decision.proposal for s in data])
     targets = torch.tensor([s.teacher for s in data])
     metrics = action_metrics(actions, targets, [s.clip for s in data])
+    requested = torch.tensor([s.decision.request for s in data])
+    if not torch.equal(actions, requested):
+        metrics["requested"] = action_metrics(
+            requested, targets, [s.clip for s in data]
+        )
     histories = [s.decision.window for s in data if len(s.decision.window.images) > 1]
     repeat = sum(torch.equal(w.decisions[-1], w.decisions[-2]) for w in histories)
     metrics.update(
@@ -291,3 +297,17 @@ def collect(
             )
         scores[case.name] = summary(records, circuit.course)
     return scores, samples
+
+
+def autonomous(
+    room: Circuit, camera: Camera, scenes: list[int], output: Path, seed: int
+) -> dict:
+    """Keep expert labels for comparison, never feeding them to the acting policy."""
+    results, samples = collect(
+        room, camera, scenes, output, probability=0.0, rng=np.random.default_rng(seed)
+    )
+    if any(
+        row["teacher_ticks"] for group in results.values() for row in group["records"]
+    ):
+        raise RuntimeError("Teacher intervention in autonomous evaluation")
+    return {"results": results, "actions": compare(samples)}

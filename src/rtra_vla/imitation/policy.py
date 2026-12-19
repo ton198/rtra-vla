@@ -4,6 +4,7 @@ Only RGB, speed, generated tokens and action receipts enter Qwen. The episode
 runner separately obtains training labels after each command is chosen.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
@@ -33,15 +34,17 @@ class Decision:
     images: list[ImageTokens]
     hidden: Tensor
     proposal: Action
+    request: Action
 
 
 @dataclass(frozen=True)
 class Camera:
-    """A frozen native VLM and its original two MLPs. No scene or control overrides."""
+    """A native camera and two MLPs. Optional actuation sees only their physical output."""
 
     model: DrivingModel
     collate: Collator
     frames: int
+    actuator: Callable[[Action], Action] | None = None
 
     def __post_init__(self) -> None:
         """Reject active adapters or an unfrozen backbone before any caching."""
@@ -100,13 +103,15 @@ class Camera:
         result = []
         for i, tokens in enumerate(ids[:, 0].cpu()):
             windows[i].decisions[-1] = tokens
+            proposal = tuple(actions[i])
             result.append(
                 Decision(
                     observations[i].frame,
                     windows[i],
                     streams[i],
                     hidden[i],
-                    tuple(actions[i]),
+                    proposal,
+                    self.actuator(proposal) if self.actuator is not None else proposal,
                 )
             )
         return result
@@ -144,7 +149,7 @@ class Driver:
         if self.pending is not None or len(self.history) >= len(self.takeover):
             raise RuntimeError("Unexpected observation before receipt or after horizon")
         self.pending = self.camera.decide([self.history], [obs])[0]
-        return None if self.takeover[len(self.history)] else self.pending.proposal
+        return None if self.takeover[len(self.history)] else self.pending.request
 
     def confirm(self, executed: Action) -> None:
         """Commit the actual action after generation, including on interventions."""

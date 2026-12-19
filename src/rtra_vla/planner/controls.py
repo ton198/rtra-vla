@@ -24,6 +24,17 @@ def pedals(steer: float, effort: float) -> tuple[float, float, float, float]:
     return float(steer), float(max(effort, 0)), float(max(-effort, 0)), 0.0
 
 
+def exclusive_pedals(
+    command: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """Cancel opposing pedals at the simulator boundary, preserving steering and reverse."""
+    steer, throttle, brake, reverse = command
+    if not (0 <= throttle <= 1 and 0 <= brake <= 1 and reverse in (0, 1)):
+        raise ValueError(f"Invalid physical controls {command}")
+    steer, throttle, brake, _ = pedals(steer, throttle - brake)
+    return steer, throttle, brake, reverse
+
+
 @dataclass(frozen=True)
 class Target:
     """Cruise speed, observed longitudinal bumper distance and speed along the route."""

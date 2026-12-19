@@ -37,3 +37,19 @@ done
 ```
 
 `$RTRA_HOME/runs/101-frozen-driving/<ID>/summary` 记录生效参数、版本、场景、选模、指标和校验。每阶段的 `checkpoints/<阶段>.pt` 保存两侧动作参数、优化器、提示词、模型版本及随机状态，推理还需原版基础模型。 `artifacts/` 中每个场景的 JSONL 记录帧、命令、标签、回执、终点和学生生成信息，NPY 保存 uint8 RGB。
+
+## 踏板诊断
+
+两个独立对照都保留训练时的四维动作头、动作编码和 Qwen。训练及主结果原样提交动作头输出。`net` 仅在模型输出之后取油门减制动，正负部作为两个互斥踏板，保留方向和倒挡。这个映射丢弃踏板共同分量，CARLA 的实际响应需要实测。
+
+1. `trace_replay.py` 在两条训练直路上固定单训解码器时的指令序列，再用 CARLA 0.9.16 Town03 无渲染重置。依次原样重放、去掉制动、去掉转向和使用互斥踏板。同步重放专家控制作为参考，记录每步车速及原始回放误差。它只度量物理响应，无法反映学生看到新图像会如何操作。需要先将示范的 `artifacts/train/{0,6}-straight.jsonl` 和学生的 `artifacts/select-decoder/{0,6}-straight.jsonl` 按原路径回传并校验。
+2. `scripts/evaluate_actuation.py` 加载指定已完成运行。重载解码器阶段，在前两条训练路比较原样控制与互斥踏板，再重载选定的学生，在四条留出路独立比较。同一次对照中使用相同的权重并检查参数哈希，每种模式重新生成 token、执行指令、回写实际回执。两条轨迹可以分化。无训练、重选或接管。分别记录原始学生提议、踏板处理后请求、提交指令和仿真回执。
+
+```bash
+# 固定序列使用独立无渲染端口，实时对照恢复原相机和 Epic 渲染
+"$PYTHON" experiments/101-frozen-driving/trace_replay.py "$PROBE_ID" --port "$CPU_PORT" \
+  --demo "$DEMO" --students "$ORIGINAL" "$SKILL"
+"$PYTHON" scripts/evaluate_actuation.py "$EVAL_ID" --port "$PORT" --source "$STUDENT"
+```
+
+短测仅使用短测来源并加 `--smoke`。
