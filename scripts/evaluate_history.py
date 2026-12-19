@@ -1,4 +1,4 @@
-"""Compare two history interventions on an existing camera and fixed CARLA recordings."""
+"""Compare two history interventions and optional RGB swaps on fixed CARLA recordings."""
 
 import argparse
 import logging
@@ -15,11 +15,13 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--views", nargs=2, metavar=("FAR_CASE", "NEAR_CASE"))
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
-    evaluate_history(home(), args.config, args.source, args.run_id, args.smoke)
+    views = tuple(args.views) if args.views else None
+    evaluate_history(home(), args.config, args.source, args.run_id, args.smoke, views)
 
 
 if __name__ == "__main__":

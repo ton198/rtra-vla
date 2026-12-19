@@ -1,7 +1,8 @@
 """Diagnose action-history and language sensitivity on fixed CARLA expert recordings.
 
 All arms generate ten current tokens. Each gets the same previous RGBs, speeds
-and executed controls. Nothing is trained, selected or driven in this replay.
+and executed controls. An optional current-image test uses only the full-history
+weights and clips. Nothing is trained, selected or driven in this replay.
 """
 
 import json
@@ -20,8 +21,9 @@ from rtra_vla.planner.record import trial
 from .episodes import compare, replay_demonstrations
 from .evaluation import evaluation_plan
 from .experiment import demonstration_source, load_camera
+from .front_view import compare_views
 from .policy import Camera
-from .training import fingerprint, restore
+from .training import Sample, fingerprint, restore
 
 
 def history_delta(reference: Path, candidate: Path) -> dict:
@@ -78,13 +80,39 @@ def _report(run_id: str, metrics: dict) -> str:
             f"| {name} | {score['normalized_mae']:.5f} | {score['repeated']}/{score['with_history']} "
             f"| {result['delta']['changed']}/{result['delta']['with_history']} |"
         )
+    if "views" in metrics:
+        v = metrics["views"]
+        rows.extend(
+            [
+                "",
+                f"Current RGB swaps on fixed histories, {v['far']} minus {v['near']}.",
+                "Each pair is evaluated both ways. Effort denotes throttle minus brake.",
+                "Teacher and full contrasts use natural trajectories. RGB alone keeps all other inputs fixed.",
+                "",
+                "| Pairs | Count | Teacher | Full | RGB alone | Changed texts |",
+                "| --- | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for group in ("all", "brake_contrast"):
+            d = v[group]
+            if d["pairs"]:
+                rows.append(
+                    f"| {group} | {d['pairs']} | {d['teacher_difference']:.5f} | "
+                    f"{d['student_difference']:.5f} | {d['image_difference']:.5f} | "
+                    f"{d['changed_text']}/{2 * d['pairs']} |"
+                )
     return "\n".join(rows) + "\n"
 
 
 def evaluate_history(
-    root: Path, config: Path, source_id: str, run_id: str, smoke: bool
+    root: Path,
+    config: Path,
+    source_id: str,
+    run_id: str,
+    smoke: bool,
+    views: tuple[str, str] | None = None,
 ) -> None:
-    """Reproduce the locked model, omit only past text, then test its initial action encoder."""
+    """Reproduce the locked model and test current images, past text and encoder separately."""
     topic = config.resolve().parent.name
     parent = root / "runs" / topic
     source = parent / Layout(root, source_id).version
@@ -92,8 +120,14 @@ def evaluate_history(
     demos = parent / Layout(root, origin["demonstrations"]["id"]).version
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Changed source demonstrations")
+    exercises = syllabus(plan.pilot.course, plan.schedule.advanced)
+    if views is not None:
+        lengths = {e.case.name: e.case.ticks for e in exercises if e.case.name in views}
+        if len(lengths) != 2 or len(set(lengths.values())) != 1:
+            raise ValueError("Need two different recorded tasks with equal horizons")
     cfg = {
         "source": origin,
+        "views": views,
         "simulation": plan.simulation(),
         "camera": plan.camera(),
         "conditions": ["full", "no_past_text", "initial_encoder"],
@@ -113,10 +147,9 @@ def evaluate_history(
         summary = directory / "summary"
         output = directory / "artifacts"
         metrics = {"arms": {}, "excluded": 0}
-        exercises = syllabus(plan.pilot.course, plan.schedule.advanced)
 
-        def measure(name: str, policy: Camera) -> None:
-            """Replay the original held-out trajectories, then release their image tensors."""
+        def measure(name: str, policy: Camera) -> list[Sample]:
+            """Replay the original held-out trajectories and return their observed inputs."""
             path = output / name
             samples = replay_demonstrations(
                 policy, demos, "held_out", plan.pilot.validation_scenes, exercises, path
@@ -127,11 +160,12 @@ def evaluate_history(
                 "delta": history_delta(output / "full", path),
             }
             save(summary / "metrics.json", metrics)
+            return samples
 
         checkpoints = source / "checkpoints"
         restore(checkpoints / "student.pt", origin["sha256"], camera, plan.sft.prompt)
         selected = fingerprint(camera.model)
-        measure("full", camera)
+        full = measure("full", camera)
         previous = source / "artifacts" / f"teacher-test-{origin['selected']}"
         expected = json.loads((source / "summary/metrics.json").read_text())
         matched = expected["stages"][origin["selected"]]["matched"]
@@ -142,6 +176,18 @@ def evaluate_history(
             or matched != metrics["arms"]["full"]["actions"]
         ):
             raise RuntimeError("Fixed replay differs from original matched evaluation")
+        if views is not None:
+            metrics["views"] = compare_views(
+                camera,
+                full,
+                plan.pilot.validation_scenes,
+                *views,
+                output / "views.jsonl",
+            )
+            if fingerprint(camera.model) != selected:
+                raise RuntimeError("Image intervention changed parameters")
+            save(summary / "metrics.json", metrics)
+        del full
         measure("no_past_text", replace(camera, history_text=False))
         if fingerprint(camera.model) != selected:
             raise RuntimeError("Text intervention changed parameters")
