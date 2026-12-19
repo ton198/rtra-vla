@@ -36,18 +36,22 @@ class Prediction:
     text_loss: Tensor | None  # scalar next-token CE, teacher forcing only
 
 
-def losses(pred: Prediction, targets: Tensor) -> Tensor:
-    """Return mean text CE, normalized control MSE and reverse BCE for N valid frames."""
-    if pred.text_loss is None:
-        raise ValueError("Text supervision requires teacher forcing")
-    raw = pred.raw.float()
+def action_losses(raw: Tensor, targets: Tensor) -> Tensor:
+    """Return normalized MSE and reverse BCE for [N,4] logits and physical controls."""
+    raw = raw.float()
     return torch.stack(
         (
-            pred.text_loss,
             F.mse_loss(raw[:, :3].tanh(), normalized(targets)[:, :3]),
             F.binary_cross_entropy_with_logits(raw[:, 3], targets[:, 3]),
         )
     )
+
+
+def losses(pred: Prediction, targets: Tensor) -> Tensor:
+    """Return mean text CE, normalized control MSE and reverse BCE for N valid frames."""
+    if pred.text_loss is None:
+        raise ValueError("Text supervision requires teacher forcing")
+    return torch.cat((pred.text_loss.view(1), action_losses(pred.raw, targets)))
 
 
 @dataclass
@@ -62,7 +66,7 @@ class Inputs:
 
 
 class DrivingModel(nn.Module):
-    """Train language adapters and two independent action MLPs on a frozen VLM."""
+    """Use two independent action MLPs on a frozen VLM with optional language LoRA."""
 
     def __init__(
         self,
@@ -73,29 +77,32 @@ class DrivingModel(nn.Module):
         embedding_width: int,
         forbidden: list[int],
     ) -> None:
-        """Install LoRA only on the text decoder. Keep trainable weights in float32."""
+        """Keep the native backbone at rank zero. Positive ranks adapt the text decoder."""
         super().__init__()
         self.base = base.requires_grad_(False)
         text = base.model.language_model
-        inject_adapter_in_model(
-            LoraConfig(
-                r=rank,
-                lora_alpha=alpha,
-                target_modules=[
-                    "q_proj",
-                    "k_proj",
-                    "v_proj",
-                    "o_proj",
-                    "up_proj",
-                    "gate_proj",
-                    "down_proj",
-                ],
-            ),
-            text,
-        )
-        for p in text.parameters():
-            if p.requires_grad:
-                p.data = p.data.float()
+        if rank < 0:
+            raise ValueError("Language adapter rank cannot be negative")
+        if rank:
+            inject_adapter_in_model(
+                LoraConfig(
+                    r=rank,
+                    lora_alpha=alpha,
+                    target_modules=[
+                        "q_proj",
+                        "k_proj",
+                        "v_proj",
+                        "o_proj",
+                        "up_proj",
+                        "gate_proj",
+                        "down_proj",
+                    ],
+                ),
+                text,
+            )
+            for p in text.parameters():
+                if p.requires_grad:
+                    p.data = p.data.float()
         d = base.config.text_config.hidden_size
         self.head = nn.Sequential(
             nn.Linear(d, head_width), nn.SiLU(), nn.Linear(head_width, 4)
@@ -115,7 +122,19 @@ class DrivingModel(nn.Module):
         """Project raw float32 [B,T,4] to one continuous [B,T,D] position per action."""
         return self.action_type + self.project(normalized(actions))
 
-    def prepare(self, batch: Batch) -> Inputs:
+    def encode_images(self, batch: Batch) -> tuple[Tensor, list[Tensor]]:
+        """Return native pooled and DeepStack rows [visual positions,D] in image order."""
+        if batch.pixels is None:
+            raise ValueError("Pixel data required when not using cached features")
+        device = self.action_type.device
+        visual, deep = self.base.model.get_image_features(
+            batch.pixels.to(device), batch.grid.to(device)
+        )
+        return torch.cat(visual), deep
+
+    def prepare(
+        self, batch: Batch, vision: tuple[Tensor, list[Tensor]] | None = None
+    ) -> Inputs:
         """Compute M-RoPE before substituting continuous actions and native image features."""
         model = self.base.model
         device = self.action_type.device
@@ -123,10 +142,8 @@ class DrivingModel(nn.Module):
         ids = batch.ids.to(device)
         emb = model.get_input_embeddings()(ids)
         images = ids == self.base.config.image_token_id
-        visual, deep = model.get_image_features(
-            batch.pixels.to(device), batch.grid.to(device)
-        )
-        emb[images] = torch.cat(visual).to(emb.dtype)
+        visual, deep = self.encode_images(batch) if vision is None else vision
+        emb[images] = visual.to(emb.dtype)
         emb[:, [r + 1 for r in batch.readouts]] = self.action_embedding(
             batch.actions.to(device)
         ).to(emb.dtype)

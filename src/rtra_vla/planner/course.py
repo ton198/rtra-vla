@@ -214,3 +214,32 @@ def summary(records: list[dict], course: Course) -> dict:
         },
         "records": records,
     }
+
+
+@dataclass(frozen=True)
+class Exercise:
+    """A basic lesson with unchanged gates or an additional challenge."""
+
+    case: Case
+    lesson: Lesson | None
+
+
+def syllabus(course: Course, advanced: bool) -> list[Exercise]:
+    """Preserve every basic task as harder scenes get added to the curriculum."""
+    items = [Exercise(scenario(lesson), lesson) for lesson in course.lessons]
+    if advanced:
+        items.extend(Exercise(case, None) for case in stress_cases())
+    return items
+
+
+def ranking(results: dict) -> tuple[int, int, float]:
+    """Prefer collision-free closed loops, then solved resets, then reward per step."""
+    rows = [row for group in results.values() for row in group["records"]]
+    quality = sum(r["return"] / r["steps"] - 0.08 * r["effort_change"] for r in rows)
+    if not math.isfinite(quality):
+        raise ValueError("Invalid training utility")
+    return (
+        -sum(r["collision"] or r["offroad"] for r in rows),
+        sum(r["success"] for r in rows),
+        quality,
+    )

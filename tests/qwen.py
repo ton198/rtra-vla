@@ -7,7 +7,7 @@ from rtra_vla.sft.model import DrivingModel
 from rtra_vla.sft.windows import Batch
 
 
-def tiny_model() -> DrivingModel:
+def tiny_model(rank: int = 4) -> DrivingModel:
     """Exercise native multimodal positions and DeepStack with a tiny vocabulary."""
     torch.manual_seed(5)
     cfg = Qwen3VLConfig(
@@ -43,7 +43,7 @@ def tiny_model() -> DrivingModel:
         vision_end_token_id=63,
     )
     return DrivingModel(
-        Qwen3VLForConditionalGeneration(cfg), 4, 8, 16, 8, [0, 60, 61, 62, 63]
+        Qwen3VLForConditionalGeneration(cfg), rank, 8, 16, 8, [0, 60, 61, 62, 63]
     )
 
 

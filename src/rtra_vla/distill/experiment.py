@@ -17,12 +17,13 @@ import torch
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.planner.controls import DT, TESLA, Controller
+from rtra_vla.planner.course import ranking, syllabus
 from rtra_vla.planner.record import trial
 from rtra_vla.rl.carla_experiment import ActorSource, Pilot
 from rtra_vla.sim.carla_world import CarlaWorld
 
 from .student import ActionAdapter
-from .training import Camera, Classroom, Replay, ranking, syllabus
+from .training import Camera, Classroom, Replay
 
 logger = logging.getLogger(__name__)
 

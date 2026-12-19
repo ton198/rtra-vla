@@ -1,0 +1,28 @@
+# Frozen camera course. Only dimensions and original text come from the SFT config.
+architecture = "experiments/002-sft/train.toml"
+pilot = "experiments/005-curriculum/train.toml"
+skill = "skill.txt"
+teacher = "runs/006-planner/20261218T130117Z-11ec685-s42-refine/checkpoints/policy.npz"
+teacher_sha256 = "770d5c667763e0ff464724bd9dac7071bcaec7559b54784a6173f216822d2edc"
+seed = 42
+selection_roads = 2
+advanced = false
+teacher_probability = [0.35, 0.0]
+
+[warmup]
+updates = 320
+batch = 48
+head_lr = 0.00015
+encoder_lr = 0.0
+
+[joint]
+updates = 128
+batch = 8
+head_lr = 0.000015
+encoder_lr = 0.00002
+
+[aggregate]
+updates = 200
+batch = 8
+head_lr = 0.000025
+encoder_lr = 0.00002

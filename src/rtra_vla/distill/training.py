@@ -5,7 +5,6 @@ offline expert dataset or a held-out example into its replay memory.
 """
 
 import logging
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,8 +14,8 @@ from torch import Tensor
 
 from rtra_vla.data.storage import lines, read
 from rtra_vla.planner.controls import Controller
-from rtra_vla.planner.course import Case, drive, scenario, stress_cases, summary
-from rtra_vla.rl.curriculum import Course, Lesson
+from rtra_vla.planner.course import Exercise, drive, summary
+from rtra_vla.rl.curriculum import Course
 from rtra_vla.sft.model import DrivingModel
 from rtra_vla.sft.windows import Collator
 from rtra_vla.sim.carla_world import CarlaWorld
@@ -24,22 +23,6 @@ from rtra_vla.sim.carla_world import CarlaWorld
 from .student import ActionAdapter, Features, LearnerDriver, loss, supervision
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class Exercise:
-    """A basic lesson with unchanged gates or an additional challenge."""
-
-    case: Case
-    lesson: Lesson | None
-
-
-def syllabus(course: Course, advanced: bool) -> list[Exercise]:
-    """Preserve every basic task as harder scenes get added to the curriculum."""
-    items = [Exercise(scenario(lesson), lesson) for lesson in course.lessons]
-    if advanced:
-        items.extend(Exercise(case, None) for case in stress_cases())
-    return items
 
 
 @dataclass(frozen=True)
@@ -213,16 +196,3 @@ def archive_episode(
         images.mkdir()
         for index, window in enumerate(driver.history):
             window.images[-1].save(images / f"{index:04d}.jpg", quality=90)
-
-
-def ranking(results: dict) -> tuple[int, int, float]:
-    """Prefer collision-free closed loops, then solved resets, then reward per step."""
-    rows = [row for group in results.values() for row in group["records"]]
-    quality = sum(r["return"] / r["steps"] - 0.08 * r["effort_change"] for r in rows)
-    if not math.isfinite(quality):
-        raise ValueError("Invalid training utility")
-    return (
-        -sum(r["collision"] or r["offroad"] for r in rows),
-        sum(r["success"] for r in rows),
-        quality,
-    )

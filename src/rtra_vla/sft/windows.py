@@ -88,7 +88,9 @@ class Batch:
 
     ids: Tensor  # long [B,L]
     mask: Tensor  # bool [B,L]
-    pixels: Tensor  # float [patches, channels * temporal_patch * patch**2]
+    pixels: (
+        Tensor | None
+    )  # absent for cached vision, otherwise float [patches, channels * temporal_patch * patch**2]
     grid: Tensor  # long [images,3]
     readouts: list[int]
     valid: Tensor  # bool [B,T]
@@ -120,8 +122,8 @@ class Collator:
         """Tokenize formatting and speed only, preserving published decision boundaries."""
         return self.processor.tokenizer.encode(text, add_special_tokens=False)
 
-    def __call__(self, windows: list[Window]) -> Batch:
-        """Pad only at the tail and keep images in batch-major chronological order."""
+    def __call__(self, windows: list[Window], *, grid: Tensor | None = None) -> Batch:
+        """Pad only the tail. A cached CPU grid [images,3] skips image preprocessing."""
         steps = max(len(w.images) for w in windows)
         images = []
         rows = []
@@ -131,12 +133,13 @@ class Collator:
         for i, w in enumerate(windows):
             row = self.prefix.copy()
             for t, path in enumerate(w.images):
-                if isinstance(path, Image.Image):
-                    image = path.convert("RGB")
-                else:
-                    with Image.open(path) as im:
-                        image = im.convert("RGB")
-                images.append(image.resize(self.size, Image.Resampling.BICUBIC))
+                if grid is None:
+                    if isinstance(path, Image.Image):
+                        image = path.convert("RGB")
+                    else:
+                        with Image.open(path) as im:
+                            image = im.convert("RGB")
+                    images.append(image.resize(self.size, Image.Resampling.BICUBIC))
                 row.extend(self.image_ids)
                 row.extend(
                     self._encode(
@@ -160,14 +163,19 @@ class Collator:
             torch.arange(ids.size(1))[None, :]
             < torch.tensor([len(row) for row in rows])[:, None]
         )
-        vision = self.processor.image_processor(
-            images=images, do_resize=False, return_tensors="pt"
-        )
+        pixels = None
+        if grid is None:
+            vision = self.processor.image_processor(
+                images=images, do_resize=False, return_tensors="pt"
+            )
+            pixels, grid = vision.pixel_values, vision.image_grid_thw
+        elif grid.shape != (sum(len(w.images) for w in windows), 3):
+            raise ValueError("One cached image grid required per valid frame")
         return Batch(
             ids,
             mask,
-            vision.pixel_values,
-            vision.image_grid_thw,
+            pixels,
+            grid,
             readouts,
             valid,
             actions,

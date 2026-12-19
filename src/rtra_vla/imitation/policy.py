@@ -1,0 +1,155 @@
+"""Generate native driving decisions and replay their exact causal histories.
+
+Only RGB, speed, generated tokens and action receipts enter Qwen. The episode
+runner separately obtains training labels after each command is chosen.
+"""
+
+from dataclasses import dataclass
+
+import torch
+from torch import Tensor
+
+from rtra_vla.data.schema import Action
+from rtra_vla.rl.online import frame_window
+from rtra_vla.sft.model import DrivingModel, controls
+from rtra_vla.sft.windows import Batch, Collator, Window
+from rtra_vla.sim.interface import Observation
+
+
+@dataclass(frozen=True)
+class ImageTokens:
+    """One frozen camera encoding. Grid is CPU [1,3], layers are device [1+deep,P,D]."""
+
+    grid: Tensor
+    layers: Tensor
+
+
+@dataclass(frozen=True)
+class Decision:
+    """A single rolling prefix with its h10 [D], retaining shared frozen image rows."""
+
+    frame: int
+    window: Window
+    images: list[ImageTokens]
+    hidden: Tensor
+    proposal: Action
+
+
+@dataclass(frozen=True)
+class Camera:
+    """A frozen native VLM and its original two MLPs. No scene or control overrides."""
+
+    model: DrivingModel
+    collate: Collator
+    frames: int
+
+    def __post_init__(self) -> None:
+        """Reject active adapters or an unfrozen backbone before any caching."""
+        if self.frames < 2 or any(
+            p.requires_grad or "lora_" in k
+            for k, p in self.model.base.named_parameters()
+        ):
+            raise ValueError("Need a frozen native backbone and at least two frames")
+        self.model.eval()
+
+    def _encode(self, observations: list[Observation]) -> list[ImageTokens]:
+        """Encode each new RGB once. Preserve Qwen's native visual and DeepStack tokens."""
+        batch = self.collate([frame_window("rgb", [], obs, 1) for obs in observations])
+        visual, deep = self.model.encode_images(batch)
+        layers = torch.stack([visual, *deep], dim=0)
+        groups = layers.chunk(len(observations), dim=1)
+        return [
+            ImageTokens(grid, x)
+            for grid, x in zip(batch.grid.split(1), groups, strict=True)
+        ]
+
+    def _inputs(
+        self, windows: list[Window], images: list[ImageTokens]
+    ) -> tuple[Batch, Tensor]:
+        """Rebuild the chat, M-RoPE grid and batch-major visual layers without pixel I/O."""
+        batch = self.collate(windows, grid=torch.cat([item.grid for item in images]))
+        layers = torch.cat([item.layers for item in images], dim=1)
+        return batch, layers
+
+    @torch.no_grad()
+    def decide(
+        self, histories: list[list[Decision]], observations: list[Observation]
+    ) -> list[Decision]:
+        """Generate the current ten IDs and h10 for one or more equally long prefixes."""
+        if not histories or len(histories) != len(observations):
+            raise ValueError("One history is required per observation")
+        windows = [
+            frame_window("camera", [d.window for d in past], obs, self.frames)
+            for past, obs in zip(histories, observations, strict=True)
+        ]
+        if len({len(w.images) for w in windows}) != 1:
+            raise ValueError("Batched generation needs equal prefix lengths")
+        encoded = self._encode(observations)
+        streams = [
+            [d.images[-1] for d in past[-(self.frames - 1) :]] + [current]
+            for past, current in zip(histories, encoded, strict=True)
+        ]
+        batch, layers = self._inputs(
+            windows, [im for stream in streams for im in stream]
+        )
+        x = self.model.prepare(batch, (layers[0], list(layers[1:])))
+        ids, states = self.model.decode(x, batch.readouts[-1:])
+        # Keep both action interfaces in fp32 even when the frozen LM runs in bf16.
+        hidden = states[:, 0].float()
+        actions = controls(self.model.head(hidden)).tolist()
+        result = []
+        for i, tokens in enumerate(ids[:, 0].cpu()):
+            windows[i].decisions[-1] = tokens
+            result.append(
+                Decision(
+                    observations[i].frame,
+                    windows[i],
+                    streams[i],
+                    hidden[i],
+                    tuple(actions[i]),
+                )
+            )
+        return result
+
+    def replay(self, decisions: list[Decision]) -> Tensor:
+        """Return [B,4] logits, passing gradients through Qwen to prior receipts only.
+
+        Replay discrete tokens generated during collection. Never differentiate
+        through argmax, reuse a detached h10, or supply today's expert as a prompt.
+        """
+        batch, layers = self._inputs(
+            [d.window for d in decisions], [im for d in decisions for im in d.images]
+        )
+        x = self.model.prepare(batch, (layers[0], list(layers[1:])))
+        device = x.embeddings.device
+        hidden = self.model.hidden(x, batch.mask.to(device))
+        ends = torch.tensor(batch.readouts, device=device)[x.valid.sum(1) - 1]
+        return self.model.head(
+            hidden[torch.arange(len(decisions), device=device), ends].float()
+        )
+
+
+class Driver:
+    """Alternate one proposal with one confirmed CARLA receipt for a single reset."""
+
+    def __init__(self, camera: Camera, takeover: list[bool]) -> None:
+        """Set a mixing mask selected without consulting the teacher or future frames."""
+        self.camera = camera
+        self.takeover = takeover
+        self.history: list[Decision] = []
+        self.pending: Decision | None = None
+
+    def propose(self, obs: Observation) -> Action | None:
+        """Always generate from the camera, even on teacher-controlled training ticks."""
+        if self.pending is not None or len(self.history) >= len(self.takeover):
+            raise RuntimeError("Unexpected observation before receipt or after horizon")
+        self.pending = self.camera.decide([self.history], [obs])[0]
+        return None if self.takeover[len(self.history)] else self.pending.proposal
+
+    def confirm(self, executed: Action) -> None:
+        """Commit the actual action after generation, including on interventions."""
+        if self.pending is None:
+            raise RuntimeError("No pending action")
+        self.pending.window.actions[-1] = torch.tensor(executed)
+        self.history.append(self.pending)
+        self.pending = None
