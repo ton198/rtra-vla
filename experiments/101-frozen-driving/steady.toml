@@ -10,3 +10,8 @@ end_ratio = 0.025
 
 [aggregate]
 end_ratio = 0.025
+
+# Only --variant focused uses the following system text and fixed frame question.
+[focus]
+skill = "focus.txt"
+question = "Identify the main foreground object at the center of this image. State what you should do next."

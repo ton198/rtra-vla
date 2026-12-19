@@ -118,6 +118,9 @@ def restore(path: Path, checksum: str, camera: Camera, prompt: str) -> None:
         camera.collate.size,
     ):
         raise ValueError(f"Expected an identical frozen camera at {path}")
+    # Older runs had no per-frame question.
+    if state.get("frame_question") != camera.collate.frame_question:
+        raise ValueError(f"Frame question mismatch at {path}")
     if state["weights"].keys() != weights(camera.model).keys():
         raise ValueError("Action-only checkpoint required")
     camera.model.load_state_dict(state["weights"], strict=False)
@@ -240,6 +243,7 @@ def fit(
             "optimizer": optimizer.state_dict(),
             "revision": REVISION,
             "prompt": prompt,
+            "frame_question": camera.collate.frame_question,
             "frames": camera.frames,
             "size": camera.collate.size,
             "fingerprint": after,

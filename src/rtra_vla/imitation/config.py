@@ -11,8 +11,25 @@ from rtra_vla.data.tokenization import BUDGET, MODEL, REVISION
 from rtra_vla.planner.controls import DT
 from rtra_vla.rl.carla_experiment import Pilot
 from rtra_vla.sft.config import Config
+from rtra_vla.sft.windows import validate_question
 
 from .training import Budget, validate_logits
+
+VARIANTS = ("demonstrate", "original", "skill", "focused")
+
+
+@dataclass(frozen=True)
+class Focus:
+    """One static system prompt and a constant language query for every frame."""
+
+    skill: str
+    question: str
+
+    def __post_init__(self) -> None:
+        """Reject invalid filenames or reserved question tokens before model loading."""
+        if not self.skill.strip():
+            raise ValueError("Need a focus skill path")
+        validate_question(self.question)
 
 
 @dataclass(frozen=True)
@@ -33,6 +50,7 @@ class Schedule:
     aggregate: Budget
     initial_logits: list[float] | None = None
     actuation: str = "raw"
+    focus: Focus | None = None
 
     def __post_init__(self) -> None:
         """Enforce the frozen encoder warmup and a final autonomous aggregation round."""
@@ -71,6 +89,7 @@ class Plan:
     sft: Config
     pilot: Pilot
     smoke: bool
+    frame_question: str | None
 
     @classmethod
     def load(cls, path: Path, variant: str, smoke: bool) -> "Plan":
@@ -87,6 +106,8 @@ class Plan:
             fields = defaults | fields
         for key in ("warmup", "joint", "aggregate"):
             fields[key] = Budget(**fields[key])
+        if "focus" in fields:
+            fields["focus"] = Focus(**fields["focus"])
         cfg = Schedule(**fields)
         sft = Config.load(Path(cfg.architecture))
         pilot = Pilot.load(Path(cfg.pilot))
@@ -96,12 +117,19 @@ class Plan:
             or cfg.selection_roads > len(pilot.train_scenes)
         ):
             raise ValueError("Require a 10 Hz course with enough training roads")
-        skill = (path.parent / cfg.skill).read_text().strip()
-        if not skill or variant not in ("original", "skill", "demonstrate"):
-            raise ValueError("Select a nonempty prompt or record the teacher")
-        sft = replace(
-            sft, rank=0, alpha=0, prompt=skill if variant == "skill" else sft.prompt
-        )
+        if variant not in VARIANTS or (variant == "focused" and cfg.focus is None):
+            raise ValueError(f"Unsupported prompt variant {variant} for {path}")
+        prompt = sft.prompt
+        question = None
+        if variant in ("skill", "focused"):
+            variant_file = cfg.skill
+            if variant == "focused":
+                question = cfg.focus.question
+                variant_file = cfg.focus.skill
+            prompt = (path.parent / variant_file).read_text().strip()
+        if not prompt:
+            raise ValueError("Expected a nonempty driving prompt")
+        sft = replace(sft, rank=0, alpha=0, prompt=prompt)
         if smoke:
             cfg = replace(
                 cfg,
@@ -119,7 +147,7 @@ class Plan:
                 validation_scenes=pilot.validation_scenes[:1],
                 course=replace(pilot.course, lessons=lessons, min_passes=1),
             )
-        return cls(cfg, sft, pilot, smoke)
+        return cls(cfg, sft, pilot, smoke, question)
 
     def simulation(self) -> dict:
         """Return all inputs that must match before reusing an RGB demonstration set."""
@@ -150,4 +178,9 @@ class Plan:
             "rank": self.sft.rank,
             "prompt": self.sft.prompt,
             "clip_norm": self.sft.clip_norm,
+            **(
+                {"frame_question": self.frame_question}
+                if self.frame_question is not None
+                else {}
+            ),
         }

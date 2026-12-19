@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from rtra_vla.data.schema import home
+from rtra_vla.imitation.config import VARIANTS
 from rtra_vla.imitation.experiment import run
 
 
@@ -16,9 +17,7 @@ def main() -> None:
     parser.add_argument(
         "--config", type=Path, default=Path("experiments/101-frozen-driving/train.toml")
     )
-    parser.add_argument(
-        "--variant", choices=("demonstrate", "original", "skill"), required=True
-    )
+    parser.add_argument("--variant", choices=VARIANTS, required=True)
     parser.add_argument(
         "--demos", help="completed CARLA demonstration run ID for a student"
     )

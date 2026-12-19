@@ -98,11 +98,23 @@ class Batch:
     windows: list[WindowInfo]
 
 
+def validate_question(text: str) -> None:
+    """Disallow empty queries and reserved chat delimiters in static camera questions."""
+    if not isinstance(text, str) or not text.strip() or "<|" in text:
+        raise ValueError("Frame question must be nonempty plain text")
+
+
 class Collator:
     """Keep the system turn once, with equal-length observation fields across frames."""
 
     def __init__(
-        self, processor: Qwen3VLProcessor, prompt: str, width: int, height: int
+        self,
+        processor: Qwen3VLProcessor,
+        prompt: str,
+        width: int,
+        height: int,
+        *,
+        frame_question: str | None = None,
     ) -> None:
         """Use the pinned Qwen chat format and reserve one nonvisual ID for action slots."""
         self.processor = processor
@@ -115,6 +127,10 @@ class Collator:
             + [processor.image_token_id] * count
             + self._encode("<|vision_end|>")
         )
+        self.frame_question = frame_question
+        if frame_question is not None:
+            validate_question(frame_question)
+            self.image_ids.extend(self._encode(frame_question + "\n"))
         self.end = self._encode("<|im_end|>\n")
         self.pad = processor.tokenizer.pad_token_id
 
