@@ -38,6 +38,8 @@ def evaluation_plan(path: Path, source: Path, smoke: bool) -> tuple[Plan, dict]:
     actuation = cfg["schedule"].get("actuation", Schedule.actuation)
     if actuation != plan.schedule.actuation:
         raise ValueError("Source execution mode mismatch")
+    if cfg["schedule"]["teacher_probability"] != plan.schedule.teacher_probability:
+        raise ValueError("Source intervention schedule mismatch")
     metrics = json.loads((summary / "metrics.json").read_text())
     selected = metrics["selected"]
     if metrics["sha256"] != metrics["stages"][selected]["fit"]["sha256"]:

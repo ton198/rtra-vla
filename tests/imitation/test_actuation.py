@@ -57,7 +57,7 @@ def test_completed_student(tmp_path: Path) -> None:
         summary / "config.json",
         {
             "variant": "skill",
-            "schedule": {},
+            "schedule": {"teacher_probability": plan.schedule.teacher_probability},
             "camera": plan.camera(),
             "simulation": plan.simulation(),
             "demonstrations": {"id": "demo"},
@@ -75,6 +75,8 @@ def test_completed_student(tmp_path: Path) -> None:
     assert current == plan and source["sha256"] == "weights"
     with pytest.raises(ValueError):
         evaluation_plan(path, tmp_path, False)
+    with pytest.raises(ValueError, match="intervention"):
+        evaluation_plan(path.with_name("autonomous.toml"), tmp_path, True)
     alternate = tmp_path / "net.toml"
     alternate.write_text(f'base = "{path.resolve()}"\nactuation = "net"\n')
     (tmp_path / "skill.txt").write_text(plan.sft.prompt)

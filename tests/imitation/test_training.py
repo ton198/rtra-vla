@@ -181,3 +181,22 @@ def test_steady_schedule() -> None:
     )
     assert before["encoder"] == fingerprint(model)["encoder"]
     assert all(p.requires_grad for p in model.head.parameters())
+
+
+@pytest.mark.parametrize("smoke", [True, False])
+def test_student_collection_only(smoke: bool, tmp_path: Path) -> None:
+    """Change just the takeover probabilities and reject recursive configuration errors."""
+    steady = CONFIG.with_name("steady.toml")
+    solo = CONFIG.with_name("autonomous.toml")
+    for variant in ("original", "skill", "focused"):
+        base = Plan.load(steady, variant, smoke)
+        actual = Plan.load(solo, variant, smoke)
+        assert base.schedule.teacher_probability[0] > 0
+        assert actual == replace(
+            base, schedule=replace(base.schedule, teacher_probability=[0.0, 0.0])
+        )
+    left, right = tmp_path / "left.toml", tmp_path / "right.toml"
+    left.write_text('base = "right.toml"')
+    right.write_text('base = "left.toml"')
+    with pytest.raises(ValueError, match="Circular"):
+        Plan.load(left, "original", smoke)

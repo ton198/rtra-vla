@@ -135,3 +135,20 @@ PY
 ```bash
 "$PYTHON" scripts/evaluate_history.py "$ID" --source "$SOURCE" --config "$CONFIG"
 ```
+
+## 学生全程采集的等预算对照
+
+仅在训练路上发现，混合接管能掩盖持续漏刹。以 `steady.toml` 的聚焦组为例，第一次混合采集通过 15/18，更新后全程由学生采集时通过 3/18，发生 8 次碰撞。若以前一帧实际制动低于 0.1 且当前专家要求制动至少 0.1 定义需要介入的帧，第二次采集的 148 个此类帧有 147 个学生提议低于 0.1。连续漏刹会贡献多帧。两次采集的权重及状态均有变化，不能把差异全部归因于接管。
+
+`autonomous.toml` 从 `steady.toml` 继承相机、阶段预算、学习率、权重初始化和提示词。唯一改动是将在线采集的两轮专家接管概率从 35% 和 0% 调为 0% 和 0%。先使用同一批专家示范，预热动作头并联合训练编码器和解码器。在线阶段学生始终执行自身四维提议，教师只标注学生遇到的状态。同样独立重置、训练路预选和留出评估，所有阶段都保留。按下列命令为三组分配各自的 ID 和端口，短测时使用短测示范并追加 `--smoke`。
+
+```bash
+for variant in original skill focused
+do
+  ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-auto-$variant"
+  "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" --variant "$variant" --demos "$DEMO" \
+    --config experiments/101-frozen-driving/autonomous.toml
+done
+```
+
+比较采集方式前，核对两次相同提示词下的 decoder 和 joint 权重指纹完全一致。首轮在线更新前的选模评测仍会因 CARLA 重新渲染而有波动。沿用上面的独立地图复验和固定历史对照，各自恢复训练配置与选定的学生，不将新地图的结果用于调整训练。

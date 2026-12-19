@@ -81,6 +81,22 @@ class Schedule:
             raise ValueError("Interventions must decrease to zero")
 
 
+def _schedule_fields(path: Path, parents: tuple[Path, ...] = ()) -> dict:
+    """Resolve tracked schedule overrides, merging only the three optimizer tables."""
+    path = path.resolve()
+    if path in parents:
+        raise ValueError(f"Circular schedule inheritance at {path}")
+    with path.open("rb") as stream:
+        fields = tomllib.load(stream)
+    base = fields.pop("base", None)
+    if base is None:
+        return fields
+    defaults = _schedule_fields(path.parent / base, (*parents, path))
+    for key in ("warmup", "joint", "aggregate"):
+        fields[key] = defaults[key] | fields.get(key, {})
+    return defaults | fields
+
+
 @dataclass(frozen=True)
 class Plan:
     """One resolved and validated course. Prompt choice never changes the demonstrations."""
@@ -94,16 +110,7 @@ class Plan:
     @classmethod
     def load(cls, path: Path, variant: str, smoke: bool) -> "Plan":
         """Take the camera/MLP sizes and course only, dropping all parent weights."""
-        with path.open("rb") as stream:
-            fields = tomllib.load(stream)
-        # A single tracked base keeps the paired course and all optimizer budgets identical.
-        base = fields.pop("base", None)
-        if base is not None:
-            with (path.parent / base).open("rb") as stream:
-                defaults = tomllib.load(stream)
-            for key in ("warmup", "joint", "aggregate"):
-                fields[key] = defaults[key] | fields.get(key, {})
-            fields = defaults | fields
+        fields = _schedule_fields(path)
         for key in ("warmup", "joint", "aggregate"):
             fields[key] = Budget(**fields[key])
         if "focus" in fields:
@@ -135,7 +142,7 @@ class Plan:
                 cfg,
                 selection_roads=1,
                 advanced=False,
-                teacher_probability=[0.5, 0.0],
+                teacher_probability=[0.5 if any(cfg.teacher_probability) else 0.0, 0.0],
                 warmup=replace(cfg.warmup, batch=8, updates=6),
                 joint=replace(cfg.joint, updates=2),
                 aggregate=replace(cfg.aggregate, updates=2),
