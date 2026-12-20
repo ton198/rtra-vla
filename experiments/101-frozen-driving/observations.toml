@@ -1,0 +1,5 @@
+# Put all driving instructions in the system turn. Each user turn carries RGB and speed.
+base = "steady.toml"
+
+[focus]
+skill = "no_examples.txt"

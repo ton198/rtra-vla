@@ -20,16 +20,17 @@ VARIANTS = ("demonstrate", "original", "skill", "focused")
 
 @dataclass(frozen=True)
 class Focus:
-    """One static system prompt and a constant language query for every frame."""
+    """Use a single system prompt, optionally followed by a fixed question per image."""
 
     skill: str
-    question: str
+    question: str | None = None
 
     def __post_init__(self) -> None:
         """Reject invalid filenames or reserved question tokens before model loading."""
         if not self.skill.strip():
             raise ValueError("Need a focus skill path")
-        validate_question(self.question)
+        if self.question is not None:
+            validate_question(self.question)
 
 
 @dataclass(frozen=True)

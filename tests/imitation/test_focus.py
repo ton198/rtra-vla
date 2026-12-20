@@ -21,7 +21,7 @@ CONFIG = Path("experiments/101-frozen-driving/steady.toml")
 
 
 def test_focused_condition() -> None:
-    """Only the focused arm receives a question, with the same supervision and budget."""
+    """A configured question applies only to the focused arm of the same course."""
     focus = Plan.load(CONFIG, "focused", False)
     for variant in ("original", "skill"):
         control = Plan.load(CONFIG, variant, False)
@@ -84,6 +84,20 @@ def test_action_first_changes_only_the_question() -> None:
     assert candidate.simulation() == original.simulation()
 
 
+def test_observations_remove_only_the_frame_question() -> None:
+    """Omitting the question drops it from the camera without changing the Skill or course."""
+    original = Plan.load(CONFIG.with_name("action_first.toml"), "focused", False)
+    current = Plan.load(CONFIG.with_name("observations.toml"), "focused", False)
+    expected = original.camera()
+    assert expected.pop("frame_question")
+    assert current.frame_question is None
+    assert current.camera() == expected
+    assert replace(original.schedule, focus=current.schedule.focus) == current.schedule
+    assert current.simulation() == original.simulation()
+    with pytest.raises(ValueError):
+        replace(current.schedule.focus, question=" ")
+
+
 @pytest.mark.parametrize(
     "config",
     [
@@ -91,16 +105,17 @@ def test_action_first_changes_only_the_question() -> None:
         CONFIG.with_name("anticipate.toml"),
         CONFIG.with_name("no_examples.toml"),
         CONFIG.with_name("action_first.toml"),
+        CONFIG.with_name("observations.toml"),
     ],
 )
 @pytest.mark.skipif(
     not os.environ.get("RTRA_REAL_TOKENIZER"), reason="requires the pinned processor"
 )
 def test_focus_framing(config: Path) -> None:
-    """Keep the instruction once, a question per image, and exactly ten generated slots."""
+    """Check each user turn in full and preserve the ten generated slots per frame."""
     plan = Plan.load(config, "focused", False)
     root = home()
-    if config.name in ("no_examples.toml", "action_first.toml"):
+    if config.name not in ("steady.toml", "anticipate.toml"):
         ids = torch.arange(20).reshape(2, 10)
     else:
         student = load_student(root)
@@ -120,10 +135,13 @@ def test_focus_framing(config: Path) -> None:
     images = [Image.new("RGB", (plan.sft.width, plan.sft.height))] * 2
     batch = collate([Window("focus", 0, images, [1.0, 2.0], ids, torch.zeros(2, 4))])
     text = processor.tokenizer.decode(batch.ids[0])
-    assert text.count(plan.frame_question) == 2
     assert text.count(plan.sft.prompt) == 1
-    assert text.count("<|vision_end|>" + plan.frame_question + "\nSpeed: ") == 2
+    question = f"{plan.frame_question}\n" if plan.frame_question else ""
+    assert text.count("<|im_start|>user\n<|vision_start|>") == 2
     for i, end in enumerate(batch.readouts):
-        assert f"{plan.frame_question}\nSpeed: {i + 1:+07.2f} m/s" in text
+        assert (
+            f"<|vision_end|>{question}Speed: {i + 1:+07.2f} m/s"
+            "<|im_end|>\n<|im_start|>assistant\n"
+        ) in text
         assert torch.equal(batch.ids[0, end - 9 : end + 1], ids[i])
         assert batch.ids[0, end + 1] == collate.pad

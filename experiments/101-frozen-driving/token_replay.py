@@ -228,12 +228,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id")
     parser.add_argument("--source", required=True)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=EXPERIMENT / "observations.toml",
+        help="Focused camera configuration for the replay, defaulting to RGB and speed only",
+    )
     args = parser.parse_args()
     root = home()
     runs = root / "runs" / EXPERIMENT.name
     source = runs / Layout(root, args.source).version
     plan, origin = evaluation_plan(EXPERIMENT / "steady.toml", source, False)
-    candidate = Plan.load(EXPERIMENT / "action_first.toml", "focused", False)
+    candidate = Plan.load(args.config, "focused", False)
     if (
         replace(candidate.schedule, focus=plan.schedule.focus) != plan.schedule
         or candidate.simulation() != plan.simulation()

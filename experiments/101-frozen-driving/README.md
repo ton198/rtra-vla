@@ -2,6 +2,17 @@
 
 检验两个问题。只用专家动作能否训练原有两个动作接口，具体的驾驶 Skill 能否改善同等训练预算下的闭环结果。
 
+## 当前逐帧输入
+
+使用 [observations.toml](observations.toml) 和 `--variant focused`。窗口开头只放一次 [无例句的系统指令](no_examples.txt)，包括对下一秒的预测要求。每条 User 消息只有前视 RGB 和当帧车速，例如图像后紧接 `Speed: +002.87 m/s`。省略 `[focus].question` 即移除逐帧问题，不传空字符串。历史文字和动作回执仍按原接口写入。学生训练入口使用以下配置。
+
+```bash
+"$PYTHON" scripts/imitate.py "$ID" --port "$PORT" --variant focused --demos "$DEMO" \
+    --config experiments/101-frozen-driving/observations.toml
+```
+
+`token_replay.py` 默认也使用这份配置。恢复旧检查点时按原配置核验，随后才切换回放输入。下文带逐帧问题的结果使用各自的历史配置。
+
 ## 结果速览
 
 冻结原生 Qwen 后，两侧动作接口都能从专家动作得到梯度。11 组实验都跑完了。没有一个预选权重同时通过直行、16 米停车、13 米停车三关。预选以训练路为准，以下比较只用于分析，没有用新地图重新挑选阶段。
@@ -602,14 +613,15 @@ done
 
 ### 无例句的生成长度与历史文字
 
-[回放脚本](token_replay.py) 读取上文的预选权重与同一批 Town03 专家录像。使用 `action_first.toml` 的问题。每帧固定生成 10、32 或 64 个英文 token，系统指令只对应替换长度数字。每种长度分别保留或移除过去的决策文字。移除操作发生在计算位置编码后，保留对应长度的位置间隔、过去的画面、车速、逐帧问题和动作回执。两组首帧须完全一致。每次同一任务的两条路一起推理，比较六组时都用相同批次。训练与默认推理保持 10 个 token。
+[回放脚本](token_replay.py) 读取上文的预选权重与同一批 Town03 专家录像。本节历史对照显式指定 `action_first.toml`，复现当时的逐帧问题。每帧固定生成 10、32 或 64 个英文 token，系统指令只对应替换长度数字。每种长度分别保留或移除过去的决策文字。移除操作发生在计算位置编码后，保留对应长度的位置间隔、过去的画面、车速、逐帧问题和动作回执。两组首帧须完全一致。每次同一任务的两条路一起推理，比较六组时都用相同批次。训练与默认推理保持 10 个 token。
 
 动作头在第 10 个 token 上训练。除末位动作 hK 外，长输出组在预测第 11 个 token 时额外记录同一条生成路径上的 h10 动作。两者都用原动作头。各组仍屏蔽特殊 token。CSV 中的「首次首选EOS前长度」表示原始 logits 第一次最偏好结束时，已生成了多少 token。空白表示预算内未首选结束。其后文字属于强制续写，保留历史文字时会同样回填。误差用按片段等权的归一化动作 MAE，重复按相邻两步完整 token 序列相同计数。
 
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-tokenReplay"
 PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/token_replay.py "$ID" \
-    --source 20261219T052218Z-1e986a0-s42-steadyFocus
+    --source 20261219T052218Z-1e986a0-s42-steadyFocus \
+    --config experiments/101-frozen-driving/action_first.toml
 ```
 
 正式回放 `20261219T231221Z-b8d0d1b-s42-tokenReplay`，提交 `b8d0d1b`，本地 RTX 5060。模型、示范与上节相同。共 6 组 × 152 帧，均未更新参数。前一次运行 `20261219T230827Z-b8d0d1b-s42-tokenReplay` 在 32 个 token 组中途收到终止信号，退出码 143，原因未确定。重新完整运行后，两次重叠的 16 份逐帧记录、2 份分组指标和 2 份分组 CSV 均逐字节一致。下表全部来自完整运行。
