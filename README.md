@@ -1,6 +1,22 @@
 # RTRA-VLA
 
-训练入口见 [002 联合监督微调](experiments/002-sft/README.md)，依赖组为 `train`。CPU 标注流程独立运行。
+## 驾驶模型主线
+
+当前使用 [101 冻结 Qwen 的动作模仿](experiments/101-frozen-driving/README.md#h32-决策提示下的动作头联合适配)。每步输入前视 RGB、带符号车速和最多 7 步历史。Qwen3-VL-2B-Instruct 生成 32 个 token 后，动作头读取最后一个隐藏状态，预测转向、油门、制动和倒挡。下一步的历史使用 CARLA 实际执行的动作。
+
+- [模型定义](src/rtra_vla/sft/model.py)包含动作解码器（2048 → 1024 → 4）、动作编码器（4 → 256 → 2048）和动作类型向量。101 冻结 Qwen，不加载 LoRA。
+- [决策与回执](src/rtra_vla/imitation/policy.py)负责滚动窗口，[模仿学习](src/rtra_vla/imitation/training.py)负责联合训练动作接口。[006 专家](experiments/006-planner/README.md)提供示范和监督。自主评测时，学生从相机和车速获取当前观测。
+- 训练入口为 [scripts/imitate.py](scripts/imitate.py)。复现当前方案需显式指定 `--variant focused --config experiments/101-frozen-driving/decision_training.toml`，并按实验说明提供示范运行、起始权重和 CARLA 端口。原来的 10 token 配置仍可复现。
+- [评测回放与模型架构](https://ton198.github.io/rtra-vla-evaluation/#architecture)使用已录制的仿真数据。[离线报告生成说明](experiments/101-frozen-driving/README.md#决策提示评测网页和视频)列出依赖和命令。
+
+同一套 VLA 还保留 [002 监督微调](experiments/002-sft/README.md)、[003 离线强化学习](experiments/003-continuous-rl/README.md)、[004 闭环训练](experiments/004-closed-loop/README.md)和 [005 课程学习](experiments/005-curriculum/README.md)。101 复用其中的结构配置、窗口和 CARLA 课程。
+
+在 Linux x86_64 上运行训练和仿真相关测试：
+
+```bash
+uv sync --locked --python 3.11 --group train --group sim
+.venv/bin/python -m pytest -q
+```
 
 ## 数据管线
 
@@ -100,13 +116,13 @@ CPU 数组按 T 帧排列。图像路径和车速分别为 [T] 字符串及 floa
 
 旧三维数据可在提交 `3d759d7` 复现。四维管线要求新建数据版本，按原始专家索引重新解码，不在旧向量上盲目补零。历史迁移仅适用于旧 Mini 对照，禁止用它生成强化意图标签。仅对原始图片、帧号、车速、专家索引和前三维均相同且第四维全为 0 的旧片段，允许在新任务尚未标注时运行 `uv run experiments/001-data-pipeline/reuse_labels.py OLD_RUN_ID NEW_RUN_ID`。新导出的 manifest 含每段标签来源，metrics.json 的 current_run 单列本次新标注用量。
 
-## 验证
+## 数据管线验证
 
 ```bash
 uv run ruff check src scripts tests
 uv run ruff format --check src scripts tests
-uv run pytest -q
-RTRA_REAL_TOKENIZER=1 uv run pytest -q
+uv run pytest -q tests/data
+RTRA_REAL_TOKENIZER=1 uv run pytest -q tests/data
 ```
 
 默认测试使用内存词表和小型本地归档。最后一行还验证固定 Qwen3-VL-2B-Instruct tokenizer 与 PRD 示例的逐 ID 一致性。
