@@ -8,12 +8,13 @@ import argparse
 import logging
 from pathlib import Path
 
-from rtra_vla.data.schema import Layout, home
+from rtra_vla.data.schema import home
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.imitation.approaches import assess_approaches, record_approaches
 from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import demonstration_source, load_camera, open_course
 from rtra_vla.imitation.training import fingerprint, restore
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.record import trial
 
 
@@ -32,9 +33,9 @@ def main() -> None:
     root = home()
     topic = Path(__file__).resolve().parent.name
     parent = root / "runs" / topic
-    source = parent / Layout(root, args.source).version
+    source = run_source(parent, args.source)
     plan, origin = evaluation_plan(args.config, source, args.smoke)
-    demos = parent / Layout(root, origin["demonstrations"]["id"]).version
+    demos = run_source(parent, origin["demonstrations"]["id"])
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Source expert archive has changed")
     scenes = plan.pilot.train_scenes

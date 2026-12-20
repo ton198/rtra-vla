@@ -13,9 +13,9 @@ from pathlib import Path
 
 import torch
 
-from rtra_vla.data.schema import Layout
 from rtra_vla.data.storage import read, save, write_text
 from rtra_vla.expert.course import syllabus
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.record import trial
 
 from .episodes import compare, replay_demonstrations
@@ -115,9 +115,9 @@ def evaluate_history(
     """Reproduce the locked model and test current images, past text and encoder separately."""
     topic = config.resolve().parent.name
     parent = root / "runs" / topic
-    source = parent / Layout(root, source_id).version
+    source = run_source(parent, source_id)
     plan, origin = evaluation_plan(config, source, smoke)
-    demos = parent / Layout(root, origin["demonstrations"]["id"]).version
+    demos = run_source(parent, origin["demonstrations"]["id"])
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Changed source demonstrations")
     exercises = syllabus(plan.pilot.course, plan.schedule.advanced)

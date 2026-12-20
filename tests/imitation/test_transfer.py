@@ -12,7 +12,7 @@ pytest.importorskip("carla")
 from rtra_vla.imitation.config import Plan
 from rtra_vla.imitation.transfer import Transfer
 
-FOLDER = Path("experiments/101-frozen-driving")
+FOLDER = Path("experiments/001-frozen-driving")
 
 
 @pytest.mark.parametrize("smoke", [False, True])

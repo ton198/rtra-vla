@@ -28,7 +28,7 @@ from rtra_vla.imitation.pedals import pedal_difference_loss
 from rtra_vla.imitation.training import Budget, MatchedPairs, deterministic_kernels, fit
 from tests.imitation.test_policy import camera_fixture, observation
 
-CONFIG = Path("experiments/101-frozen-driving/paired.toml")
+CONFIG = Path("experiments/001-frozen-driving/paired.toml")
 
 
 def _rows(frame: int, far: bool, original: bool) -> list[dict]:

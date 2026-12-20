@@ -28,7 +28,7 @@ from rtra_vla.imitation.training import (
 )
 from tests.imitation.test_policy import camera_fixture, observation
 
-CONFIG = Path("experiments/101-frozen-driving/continuation.toml")
+CONFIG = Path("experiments/001-frozen-driving/continuation.toml")
 
 
 def test_continuation_inputs() -> None:

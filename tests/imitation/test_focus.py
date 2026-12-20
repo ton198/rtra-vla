@@ -18,7 +18,7 @@ from rtra_vla.imitation.policy import Camera, QwenSampler
 from rtra_vla.vla.windows import Collator, Window
 from tests.qwen import tiny_model
 
-CONFIG = Path("experiments/101-frozen-driving/steady.toml")
+CONFIG = Path("experiments/001-frozen-driving/steady.toml")
 
 
 def test_focused_condition() -> None:

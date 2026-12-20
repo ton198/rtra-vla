@@ -15,6 +15,7 @@ import torch
 
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import save, write_text
+from rtra_vla.sim.archives import checkpoint_source
 from rtra_vla.sim.carla_world import CarlaWorld
 from rtra_vla.sim.config import Pilot
 from rtra_vla.sim.record import trial
@@ -214,7 +215,7 @@ def run(
             options = tomllib.load(f)
         if set(options) != {"source", "sha256", "search"}:
             raise ValueError(f"Invalid calibration fields {list(options)}")
-        source = root / options["source"]
+        source = checkpoint_source(root, options["source"])
         if sha256(source) != options["sha256"]:
             raise ValueError(f"Policy checksum changed {source}")
         budget = Search(**options["search"])

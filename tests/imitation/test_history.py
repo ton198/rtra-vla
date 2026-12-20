@@ -108,7 +108,7 @@ def test_sampled_plain_speed_history() -> None:
     """Seeded h32 sampling ignores altered earlier replies while preserving both receipts."""
 
     prompt = (
-        Path("experiments/101-frozen-driving/driving_decision.txt").read_text().strip()
+        Path("experiments/001-frozen-driving/driving_decision.txt").read_text().strip()
     )
     base = camera_fixture().with_prompt(prompt, plain_speed=True)
     config = GenerationConfig(do_sample=True, temperature=0.7, top_p=0.8, top_k=20)

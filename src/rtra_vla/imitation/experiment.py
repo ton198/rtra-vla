@@ -18,12 +18,12 @@ import numpy as np
 import torch
 import transformers
 
-from rtra_vla.data.schema import Layout
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.data.tokenization import REVISION
 from rtra_vla.expert.controls import TESLA, Controller, exclusive_pedals
 from rtra_vla.expert.course import ranking, syllabus
+from rtra_vla.sim.archives import checkpoint_source, run_source
 from rtra_vla.sim.carla_world import CarlaWorld
 from rtra_vla.sim.record import trial
 from rtra_vla.vla.loader import load_model
@@ -55,7 +55,7 @@ def demonstration_source(path: Path, plan: Plan) -> dict:
         info["run_id"] != path.name
         or info["status"] != "success"
         or config["variant"] != "demonstrate"
-        or config["simulation"] != plan.simulation()
+        or not plan.matches_simulation(config["simulation"])
     ):
         raise ValueError(f"Wrong demonstration source at {path}")
     return {
@@ -74,7 +74,7 @@ def _paired_source(path: Path, plan: Plan, demonstrations: dict) -> dict:
         run["status"] != "success"
         or run["run_id"] != path.name
         or cfg.get("variant") != "approaches"
-        or cfg["simulation"] != plan.simulation()
+        or not plan.matches_simulation(cfg["simulation"])
         or cfg["demonstrations"] != demonstrations
     ):
         raise ValueError(f"Unexpected matched recording source {path}")
@@ -95,7 +95,7 @@ def initialize_student(camera: Camera, plan: Plan, runs: Path) -> dict:
     start = plan.schedule.warm_start
     if start is None:
         raise ValueError("Expected a pinned student")
-    source = runs / start.run_id
+    source = run_source(runs, start.run_id)
     summary = source / "summary"
     info = json.loads((summary / "run.json").read_text())
     cfg = json.loads((summary / "config.json").read_text())
@@ -114,7 +114,7 @@ def initialize_student(camera: Camera, plan: Plan, runs: Path) -> dict:
         start.stage is None and metrics["sha256"] != start.sha256
     ):
         raise ValueError(f"Unpinned selection at {source}")
-    if not plan.smoke and cfg["simulation"] != plan.simulation():
+    if not plan.smoke and not plan.matches_simulation(cfg["simulation"]):
         raise ValueError("Training and validation roads must match the source")
     old = cfg["camera"]
     mutable = {"prompt", "frame_question", "budget", "speed_format"}
@@ -424,7 +424,7 @@ def open_course(
         raise ValueError("Invalid CARLA port")
     cfg = plan.schedule
     pilot = plan.pilot
-    teacher = root / cfg.teacher
+    teacher = checkpoint_source(root, cfg.teacher)
     if sha256(teacher) != cfg.teacher_sha256:
         raise ValueError("Expert checksum mismatch")
     size = (plan.model.width, plan.model.height)
@@ -500,12 +500,12 @@ def run(
     }
     approaches = None
     if demos is not None:
-        source = root / "runs" / topic / Layout(root, demos).version
+        source = run_source(root / "runs" / topic, demos)
         settings.update(
             camera=plan.camera(), demonstrations=demonstration_source(source, plan)
         )
         if paired_id is not None:
-            approaches = root / "runs" / topic / Layout(root, paired_id).version
+            approaches = run_source(root / "runs" / topic, paired_id)
             settings["approaches"] = _paired_source(
                 approaches, plan, settings["demonstrations"]
             )

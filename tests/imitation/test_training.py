@@ -25,7 +25,7 @@ from rtra_vla.imitation.training import (
 )
 from tests.imitation.test_policy import camera_fixture, observation
 
-CONFIG = Path("experiments/101-frozen-driving/train.toml")
+CONFIG = Path("experiments/001-frozen-driving/train.toml")
 
 
 def test_schedule() -> None:
@@ -208,8 +208,19 @@ def test_shared_expert_course() -> None:
 
     expert = Schedule.load(Path("configs/expert/train.toml"))
     plan = Plan.load(CONFIG.with_name("decision_training.toml"), "focused", False)
-    assert expert.topic == "006-planner"
+    assert expert.topic == "000-planner"
     assert Path(plan.schedule.teacher).parts[:2] == ("runs", expert.topic)
     assert Pilot.load(Path(expert.curriculum)) == plan.pilot
     assert plan.model.frames == 8 and plan.schedule.decision_tokens == 32
     assert plan.schedule.clip_norm == 1.0
+
+
+def test_archived_teacher_contract() -> None:
+    """Only the planner directory can change when reusing a simulation manifest."""
+    plan = Plan.load(CONFIG.with_name("decision_training.toml"), "focused", False)
+    recorded = plan.simulation()
+    recorded["teacher"] = recorded["teacher"].replace("000-planner", "006-planner")
+    assert plan.matches_simulation(recorded)
+    assert not plan.matches_simulation(recorded | {"teacher_sha256": "0" * 64})
+    assert not plan.matches_simulation(recorded | {"teacher": "runs/006-planner/other"})
+    assert not plan.matches_simulation(recorded | {"dt": 0})

@@ -6,13 +6,13 @@
 
 | 任务 | 入口 | 配置与记录 |
 | --- | --- | --- |
-| 训练和校准专家 | [train_expert.py](scripts/train_expert.py) | [专家配置](configs/expert/) · [006 运行记录](experiments/006-planner/README.md) |
-| 冻结 Qwen，训练动作接口 | [imitate.py](scripts/imitate.py) | [101 配置和结果](experiments/101-frozen-driving/README.md#h32-决策提示下的动作头联合适配) |
-| 查看已录制的评测 | [模型架构与回放](https://ton198.github.io/rtra-vla-evaluation/#architecture) | [离线报告生成说明](experiments/101-frozen-driving/README.md#决策提示评测网页和视频) |
+| 训练和校准专家 | [train_expert.py](scripts/train_expert.py) | [专家配置](configs/expert/) · [000 运行记录](experiments/000-planner/README.md) |
+| 冻结 Qwen，训练动作接口 | [imitate.py](scripts/imitate.py) | [001 配置和结果](experiments/001-frozen-driving/README.md#h32-决策提示下的动作头联合适配) |
+| 查看已录制的评测 | [模型架构与回放](https://ton198.github.io/rtra-vla-evaluation/#architecture) | [离线报告生成说明](experiments/001-frozen-driving/README.md#决策提示评测网页和视频) |
 
-[101](experiments/101-frozen-driving/) 是一种训练方案。共享[模型定义](src/rtra_vla/vla/model.py)保留传入主干的梯度设置。[模仿学习入口](src/rtra_vla/imitation/experiment.py)冻结 Qwen，使用[训练模块](src/rtra_vla/imitation/training.py)更新动作解码器、回执编码器和动作类型向量。当前 h32 对照每步采样 32 个 token，使用最近 8 帧。复现时显式传入 `--variant focused --config experiments/101-frozen-driving/decision_training.toml`。命令行默认配置仍支持最初的 10 token 实验。
+[001](experiments/001-frozen-driving/) 是一种训练方案。共享[模型定义](src/rtra_vla/vla/model.py)保留传入主干的梯度设置。[模仿学习入口](src/rtra_vla/imitation/experiment.py)冻结 Qwen，使用[训练模块](src/rtra_vla/imitation/training.py)更新动作解码器、回执编码器和动作类型向量。当前 h32 对照每步采样 32 个 token，使用最近 8 帧。复现时显式传入 `--variant focused --config experiments/001-frozen-driving/decision_training.toml`。命令行默认配置仍支持最初的 10 token 实验。
 
-[模型尺寸](configs/vla.toml)和[道路课程](configs/course.toml)均可独立读取。训练仍需指定 Qwen 官方快照、专家权重和 CARLA。续训还需要对应的示范和起始检查点。历史运行 ID 和归档路径保持不变。需要复现已移除的 001–005 实验时，使用 Git 提交 `aa27a1c` 及其锁文件。
+[模型尺寸](configs/vla.toml)和[道路课程](configs/course.toml)均可独立读取。训练仍需指定 Qwen 官方快照、专家权重和 CARLA。续训还需要对应的示范和起始检查点。新运行按实验目录名写入 `$RTRA_HOME/runs/`。读取权重、示范和评测时，若新目录下没有该运行 ID，入口会查找原归档（`000-planner` 对应 `006-planner`，`001-frozen-driving` 对应 `101-frozen-driving`）。历史运行 ID 和校验文件保持不变。需要复现重编号前已移除的实验时，使用 Git 提交 `aa27a1c` 及其锁文件。
 
 在 Linux x86_64 上运行训练和仿真相关测试：
 
@@ -23,7 +23,7 @@ uv sync --locked --python 3.11 --group train --group sim
 
 ## 可选的 Bench2Drive 数据管线
 
-101 的示范来自 CARLA，无需准备下面的离线标注。
+001 的示范来自 CARLA，无需准备下面的离线标注。
 
 从固定版本的 Bench2Drive Mini 和 Base 获取原始记录，配对专家动作，交由独立 Codex 子代理标注，再导出完整片段。数据模块只做离线生产和质量检查。训练模块负责动作归一化、历史窗口和离线验证。
 
@@ -119,7 +119,7 @@ for clip in read(dataset / "accepted.jsonl"):
 
 CPU 数组按 T 帧排列。图像路径和车速分别为 [T] 字符串及 float32，专家索引为 [T] int64，决策 ID 为 [T, 10] int64，原始 [steer, throttle, brake, reverse] 为 [T, 4] float32。使用已保存的 ID。训练时每帧依次写入图像和速度、十个决策 token、一个专家动作嵌入。当前动作和索引都不能作为当前观测。以同帧 expert_assessment 的 arr_0[-1] 为准。固定 [TCP 表](https://github.com/Thinklab-SJTU/Bench2DriveZoo/blob/8a08b07883f10b7d83f6bf5dd475bda91a91c50a/tools/gen_tcp_data.py#L67-L110) 中索引 30 至 38 的 reverse 为 1，其余为 0。该字段表示请求倒挡，不能从速度符号反推。前三维做连续监督，第四维做二分类监督。
 
-离线标注使用固定的 10 token 预算。101 的生成长度由自身训练配置决定。
+离线标注使用固定的 10 token 预算。001 的生成长度由自身训练配置决定。
 
 ### 数据管线验证
 

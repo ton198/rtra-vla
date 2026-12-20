@@ -1,5 +1,5 @@
 # Two vehicle dynamics models share one actuator pair. Use the shared CARLA course.
-topic = "006-planner"
+topic = "000-planner"
 seed = 42
 trials_per_car = 160
 updates = 600

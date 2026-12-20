@@ -15,7 +15,7 @@ def main() -> None:
     parser.add_argument("run_id")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument(
-        "--config", type=Path, default=Path("experiments/101-frozen-driving/train.toml")
+        "--config", type=Path, default=Path("experiments/001-frozen-driving/train.toml")
     )
     parser.add_argument("--variant", choices=VARIANTS, required=True)
     parser.add_argument(

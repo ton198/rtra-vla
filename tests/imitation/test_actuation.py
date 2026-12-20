@@ -44,7 +44,7 @@ def test_same_model_different_receipts() -> None:
 
 def test_completed_student(tmp_path: Path) -> None:
     """Allow only the recorded prompt, camera and simulation of the selected run."""
-    path = Path("experiments/101-frozen-driving/train.toml")
+    path = Path("experiments/001-frozen-driving/train.toml")
     plan = Plan.load(path, "skill", True)
     summary = tmp_path / "summary"
     summary.mkdir()

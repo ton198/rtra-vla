@@ -13,7 +13,7 @@ from pathlib import Path
 
 import torch
 
-from rtra_vla.data.schema import Layout, home
+from rtra_vla.data.schema import home
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.imitation.episodes import (
     autonomous,
@@ -26,6 +26,7 @@ from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import demonstration_source, load_camera, open_course
 from rtra_vla.imitation.policy import Camera
 from rtra_vla.imitation.training import Sample, fingerprint, restore
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.record import trial
 
 
@@ -114,14 +115,14 @@ def evaluate(
     root = home()
     experiment = Path(__file__).resolve().parent
     parent = root / "runs" / experiment.name
-    source = parent / Layout(root, source_id).version
+    source = run_source(parent, source_id)
     plan, origin = evaluation_plan(experiment / "sampling.toml", source, smoke)
     summary = source / "summary"
     previous = json.loads((summary / "config.json").read_text())
     if previous["schedule"].get("decoding", "greedy") != "greedy":
         raise ValueError("Expected an archived greedy control")
     baseline = json.loads((summary / "metrics.json").read_text())["stages"][stage]
-    demos = parent / Layout(root, origin["demonstrations"]["id"]).version
+    demos = run_source(parent, origin["demonstrations"]["id"])
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Source expert archive has changed")
     contract = plan.camera()

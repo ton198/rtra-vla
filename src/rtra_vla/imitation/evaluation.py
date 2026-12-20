@@ -9,9 +9,9 @@ import json
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from rtra_vla.data.schema import Layout
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.expert.controls import exclusive_pedals
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.record import trial
 
 from .config import Plan, Schedule
@@ -32,7 +32,7 @@ def evaluation_plan(path: Path, source: Path, smoke: bool) -> tuple[Plan, dict]:
     ):
         raise ValueError(f"Expected a completed student at {source}")
     plan = Plan.load(path, cfg["variant"], smoke)
-    if cfg["simulation"] != plan.simulation() or cfg["camera"] != plan.camera():
+    if not plan.matches_simulation(cfg["simulation"]) or cfg["camera"] != plan.camera():
         raise ValueError("Source camera or simulation contract mismatch")
     # Initial checkpoints always submitted the decoded controls directly.
     actuation = cfg["schedule"].get("actuation", Schedule.actuation)
@@ -104,7 +104,7 @@ def evaluate_actuation(
 ) -> None:
     """Replay the pre-joint weights on selection roads and the locked student on held-out roads."""
     topic = config.resolve().parent.name
-    source = root / "runs" / topic / Layout(root, source_id).version
+    source = run_source(root / "runs" / topic, source_id)
     plan, origin = evaluation_plan(config, source, smoke)
     cfg = plan.schedule
     settings = {

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from rtra_vla.data.tokenization import BUDGET, MODEL, REVISION
 from rtra_vla.expert.controls import DT
+from rtra_vla.sim.archives import previous_reference
 from rtra_vla.sim.config import Pilot
 from rtra_vla.vla.config import ModelConfig
 from rtra_vla.vla.windows import validate_question
@@ -254,6 +255,14 @@ class Plan:
             "height": self.model.height,
             "smoke": self.smoke,
         }
+
+    def matches_simulation(self, recorded: dict) -> bool:
+        """Allow only the old teacher directory name, retaining the hash and all settings."""
+        expected = self.simulation()
+        if recorded == expected:
+            return True
+        expected["teacher"] = previous_reference(self.schedule.teacher)
+        return recorded == expected
 
     def camera(self) -> dict:
         """Identify the exact language, image and action contracts for a student."""

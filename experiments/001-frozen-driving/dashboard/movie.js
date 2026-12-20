@@ -126,6 +126,6 @@ function scorecard() {
     values.forEach((v, j) => txt(v, xs[j], y + 69, 36, a ? lime : white, 650, j ? "center" : "left"));
   }
   txt("16 m 停车仍有提前停车现象，四次行驶距离均未达到 7 m。", 116, 766, 28, white, 500);
-  txt("单种子仿真结果   /   Seed 42   /   EXP 101", 116, 830, 21, gray);
+  txt("单种子仿真结果   /   Seed 42   /   EXP 001", 116, 830, 21, gray);
   return canvas.toDataURL("image/jpeg", 0.96).split(",")[1];
 }

@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 from torch import Tensor, nn
 
-from rtra_vla.data.schema import Layout, home
+from rtra_vla.data.schema import home
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import read, save, write_text
 from rtra_vla.data.tokenization import BUDGET
@@ -29,6 +29,7 @@ from rtra_vla.imitation.experiment import load_camera
 from rtra_vla.imitation.history import history_delta
 from rtra_vla.imitation.policy import Camera
 from rtra_vla.imitation.training import Sample, fingerprint, restore
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.record import trial
 from rtra_vla.vla.model import controls
 from rtra_vla.vla.windows import Collator
@@ -229,7 +230,7 @@ def main() -> None:
     args = parser.parse_args()
     root = home()
     runs = root / "runs" / EXPERIMENT.name
-    source = runs / Layout(root, args.source).version
+    source = run_source(runs, args.source)
     plan, origin = evaluation_plan(EXPERIMENT / "steady.toml", source, False)
     candidate = Plan.load(args.config, "focused", False)
     if (
@@ -238,7 +239,7 @@ def main() -> None:
     ):
         raise ValueError("Expected only instruction changes")
     reference = origin["demonstrations"]
-    demo = runs / Layout(root, reference["id"]).version
+    demo = run_source(runs, reference["id"])
     manifest = demo / "summary/metrics.json"
     if sha256(manifest) != reference["manifest_sha256"]:
         raise ValueError("Demonstration manifest changed")

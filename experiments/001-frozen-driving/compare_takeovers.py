@@ -11,12 +11,13 @@ from pathlib import Path
 
 import numpy as np
 
-from rtra_vla.data.schema import Layout, home
+from rtra_vla.data.schema import home
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.imitation.episodes import collect, compare
 from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import load_camera, open_course
 from rtra_vla.imitation.training import fingerprint, restore
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.record import trial
 
 
@@ -56,7 +57,7 @@ def main() -> None:
     )
     root = home()
     topic = Path(__file__).resolve().parent.name
-    source = root / "runs" / topic / Layout(root, args.source).version
+    source = run_source(root / "runs" / topic, args.source)
     plan, origin = evaluation_plan(args.config, source, args.smoke)
     mixed = plan.schedule.teacher_probability[0]
     if not 0 < mixed < 1:

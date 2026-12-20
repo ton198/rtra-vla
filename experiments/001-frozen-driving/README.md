@@ -1,4 +1,4 @@
-# 101 · 冻结 Qwen，训练动作头
+# 001 · 冻结 Qwen，训练动作头
 
 本实验冻结 Qwen3-VL-2B-Instruct，使用专家动作监督训练动作解码器、回执编码器和动作类型向量。比较不同驾驶提示、历史处理和采样方案对闭环驾驶的影响。共享[模型结构](../../src/rtra_vla/vla/model.py)与[专家](../../src/rtra_vla/expert/)独立于实验。当前主线复现见 [h32 决策提示下的动作头联合适配](#h32-决策提示下的动作头联合适配)。
 
@@ -8,7 +8,7 @@
 
 ```bash
 "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" --variant focused --demos "$DEMO" \
-    --config experiments/101-frozen-driving/observations.toml
+    --config experiments/001-frozen-driving/observations.toml
 ```
 
 `token_replay.py` 默认也使用这份配置。恢复旧检查点时按原配置核验，随后才切换回放输入。下文带逐帧问题的结果使用各自的历史配置。
@@ -23,7 +23,7 @@
 
 ## 模型和信息边界
 
-[train.toml](train.toml) 保存基线提示和裁剪阈值，从 [vla.toml](../../configs/vla.toml) 读取输入尺寸、窗口和 MLP 宽度，从 [course.toml](../../configs/course.toml) 读取课程和道路。学生使用校验后的原生 Qwen3-VL-2B-Instruct。未指定 `warm_start` 时按相同种子随机初始化动作 MLP。指定后在生成前恢复已选权重。视觉、投影、语言模型、语言头全冻结，未安装 LoRA。没有额外学生模块。006 的特权专家仅提供同一仿真状态下的动作和训练期接管。
+[train.toml](train.toml) 保存基线提示和裁剪阈值，从 [vla.toml](../../configs/vla.toml) 读取输入尺寸、窗口和 MLP 宽度，从 [course.toml](../../configs/course.toml) 读取课程和道路。学生使用校验后的原生 Qwen3-VL-2B-Instruct。未指定 `warm_start` 时按相同种子随机初始化动作 MLP。指定后在生成前恢复已选权重。视觉、投影、语言模型、语言头全冻结，未安装 LoRA。没有额外学生模块。000 的特权专家仅提供同一仿真状态下的动作和训练期接管。
 
 `original` 使用本实验 train.toml 中的 original_prompt 英文提示词。`skill.txt` 是 `skill` 组的完整系统提示词。每个场景清空历史，至多保留 7 个已完成的周期，再加当前前视 RGB 和带符号车速。历史配置用贪心解码，`sampling.toml` 用 Qwen 官方参数采样。两者均生成并处理固定数量的普通 token（默认 10，续训 32），屏蔽特殊和无效 ID。英语由提示词要求，未加英语词表约束。末个 token 的隐藏状态经 2048→1024→4 动作解码器得到方向、油门、制动和倒挡，前 3 维 tanh 后还原物理范围，倒挡按 logit 非负触发。不做接管外的指令修正。每次确认后将 CARLA 回执通过 4→256→2048 编码器与动作类型向量写入下一窗口。仿真器按 0.1 秒同步推进，推理期间暂停。
 
@@ -38,7 +38,7 @@
 
 ## 复现
 
-准备已校验的基础模型和 006 教师。仓库外设置 RTRA_HOME，按 CARLA 0.9.16 的 Town03、Epic、独立空闲端口和 Vulkan 设备启动。每个同时运行的学生独占模拟器和 GPU。按实际映射分别填写 CUDA_VISIBLE_DEVICES 和 ADAPTER。所有 ID 使用新的 UTC 时间、当前短提交和种子。先用独立 ID 对示范及训练命令都加 `--smoke`，检验两个缩短至 8 步的场景。正式命令如下。
+准备已校验的基础模型和 000 教师。仓库外设置 RTRA_HOME，按 CARLA 0.9.16 的 Town03、Epic、独立空闲端口和 Vulkan 设备启动。每个同时运行的学生独占模拟器和 GPU。按实际映射分别填写 CUDA_VISIBLE_DEVICES 和 ADAPTER。所有 ID 使用新的 UTC 时间、当前短提交和种子。先用独立 ID 对示范及训练命令都加 `--smoke`，检验两个缩短至 8 步的场景。正式命令如下。
 
 ```bash
 uv sync --locked --python 3.11 --group train --group sim
@@ -55,7 +55,7 @@ do
 done
 ```
 
-`$RTRA_HOME/runs/101-frozen-driving/<ID>/summary` 记录生效参数、版本、场景、选模、指标和校验。训练路预选的 `checkpoints/student.pt` 是对应阶段的副本。每阶段的 `checkpoints/<阶段>.pt` 保存两侧动作参数、优化器、提示词、模型版本及随机状态，推理还需原版基础模型。`artifacts/` 中每个场景的 JSONL 记录帧、命令、标签、回执、终点和学生生成信息，NPY 保存 uint8 RGB。
+新运行的 `$RTRA_HOME/runs/001-frozen-driving/<ID>/summary` 记录生效参数、版本、场景、选模、指标和校验。训练路预选的 `checkpoints/student.pt` 是对应阶段的副本。每阶段的 `checkpoints/<阶段>.pt` 保存两侧动作参数、优化器、提示词、模型版本及随机状态，推理还需原版基础模型。`artifacts/` 中每个场景的 JSONL 记录帧、命令、标签、回执、终点和学生生成信息，NPY 保存 uint8 RGB。
 
 ## 踏板诊断
 
@@ -66,7 +66,7 @@ done
 
 ```bash
 # 固定序列使用独立无渲染端口，实时对照恢复原相机和 Epic 渲染
-"$PYTHON" experiments/101-frozen-driving/trace_replay.py "$PROBE_ID" --port "$CPU_PORT" \
+"$PYTHON" experiments/001-frozen-driving/trace_replay.py "$PROBE_ID" --port "$CPU_PORT" \
   --demo "$DEMO" --students "$ORIGINAL" "$SKILL"
 "$PYTHON" scripts/evaluate_actuation.py "$EVAL_ID" --port "$PORT" --source "$STUDENT"
 ```
@@ -77,11 +77,11 @@ done
 
 `steady.toml` 只覆盖 `train.toml` 中的初始化与学习率变化。前层与编码器仍按同一种子初始化，最后一层权重从 0 开始，四个初始 logit 为 0、−0.5、−1.5、−3。开始训练后整层都能更新。每阶段从既有峰值单独做余弦衰减，最后一步为峰值的 2.5%。训练帧和更新数、MSE 与 BCE、解码格式及评测规则保持不变。配置的 `actuation` 默认 `raw`，此对照保留原始四维输出。显式 `net` 才会在发给 CARLA 时抵消共同踏板分量。两种模式的损失和原始动作误差均使用未处理的模型输出。
 
-沿用同一份示范。在 `scripts/imitate.py` 的学生命令后追加 `--config experiments/101-frozen-driving/steady.toml`，用新 ID 各跑 `original` 和 `skill`。每次检查实际更新数和最后学习率。也可在 `scripts/evaluate_actuation.py` 指定相同配置，按源运行 ID 恢复。
+沿用同一份示范。在 `scripts/imitate.py` 的学生命令后追加 `--config experiments/001-frozen-driving/steady.toml`，用新 ID 各跑 `original` 和 `skill`。每次检查实际更新数和最后学习率。也可在 `scripts/evaluate_actuation.py` 指定相同配置，按源运行 ID 恢复。
 
 ## 每帧检查当前视野的探索组
 
-`--config experiments/101-frozen-driving/steady.toml --variant focused` 使用同样的预算、示范、原生模型和执行方式。静态 Skill 来自 `focus.txt`，包含四个按固定词表各计 10 个 token 的简短格式例句。每帧在图像之后、速度之前加一条固定英文问题，要求先辨认画面中央的主要前景物体，再说出下一步驾驶意图。这个问题在训练与推理时完全相同，未提供场景或专家信息。例句仅放在系统提示词，未用作训练标签。完整的提示词、问题、窗口长度和图像尺寸都要与恢复的 checkpoint 一致。
+`--config experiments/001-frozen-driving/steady.toml --variant focused` 使用同样的预算、示范、原生模型和执行方式。静态 Skill 来自 `focus.txt`，包含四个按固定词表各计 10 个 token 的简短格式例句。每帧在图像之后、速度之前加一条固定英文问题，要求先辨认画面中央的主要前景物体，再说出下一步驾驶意图。这个问题在训练与推理时完全相同，未提供场景或专家信息。例句仅放在系统提示词，未用作训练标签。完整的提示词、问题、窗口长度和图像尺寸都要与恢复的 checkpoint 一致。
 
 两条训练路上的小样本提示词检查用于决定是否值得尝试。正式比较要看四条留出路的完整闭环，不能据此认定生成文本准确，或把系统提示、例句和固定问题的影响分别归因。
 
@@ -138,7 +138,7 @@ if client.get_world().get_actors().filter("vehicle.*"):
 client.load_world("Town01")
 PY
 "$PYTHON" scripts/evaluate_transfer.py "$ID" --source "$SOURCE" --port "$PORT" \
-  --config "$CONFIG" --roads experiments/101-frozen-driving/transfer.toml
+  --config "$CONFIG" --roads experiments/001-frozen-driving/transfer.toml
 ```
 
 ## 固定专家录像中的因果对照
@@ -166,7 +166,7 @@ for variant in original skill focused
 do
   ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-auto-$variant"
   "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" --variant "$variant" --demos "$DEMO" \
-    --config experiments/101-frozen-driving/autonomous.toml
+    --config experiments/001-frozen-driving/autonomous.toml
 done
 ```
 
@@ -181,8 +181,8 @@ done
 下例中 SOURCE 为优化对照的聚焦前车组。先另给 ID 在场景 0 加测两步验证衔接，再执行两条路。
 
 ```bash
-"$PYTHON" experiments/101-frozen-driving/extend_stop.py "$ID" --port "$PORT" \
-  --config experiments/101-frozen-driving/steady.toml --source "$SOURCE" \
+"$PYTHON" experiments/001-frozen-driving/extend_stop.py "$ID" --port "$PORT" \
+  --config experiments/001-frozen-driving/steady.toml --source "$SOURCE" \
   --scenes 0 6 --lead-m 13 --extra-steps 20
 ```
 
@@ -278,8 +278,8 @@ done
 以下 SOURCE 为优化对照的训练 ID。缩短的集成测试改用短测来源并追加 `--smoke`。
 
 ```bash
-"$PYTHON" experiments/101-frozen-driving/compare_takeovers.py "$ID" \
-  --source "$SOURCE" --port "$PORT" --config experiments/101-frozen-driving/steady.toml
+"$PYTHON" experiments/001-frozen-driving/compare_takeovers.py "$ID" \
+  --source "$SOURCE" --port "$PORT" --config experiments/001-frozen-driving/steady.toml
 ```
 
 ## 同速同控制下的停车配对
@@ -313,7 +313,7 @@ done
 AUTO_FOCUS 为零接管聚焦版训练 ID，DEMO 为共享专家示范 ID。先以短测来源和 `--smoke` 运行采集和学生训练，再换回正式来源并使用新 ID。短测使用同一份配对录像重复运行相同配置，比对首轮自主采集前的所有动作参数。命令中的 `PORT` 指向空闲的 Town03 专用实例。
 
 ```bash
-EXP=experiments/101-frozen-driving
+EXP=experiments/001-frozen-driving
 ARCHIVE="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-approaches"
 "$PYTHON" "$EXP/record_approaches.py" "$ARCHIVE" --config "$EXP/autonomous.toml" \
   --source "$AUTO_FOCUS" --port "$PORT"
@@ -543,7 +543,7 @@ done
 
 - 11 次正式训练各 848 步，合计 9,328 次参数更新。各阶段的动作参数指纹、梯度、更新数与选模顺序均已核验。每次均使用原生主干 `89644892e4d85e24eaac8bacfd4f463576704203`，主干参数不参与优化。顺序为 320 步解码器、128 步联合、两轮各 200 步联合模仿。动作解码器即动作头。初始采集和后续标注都来自 CARLA。实际执行的控制会进入下一窗口，主干生成的文字没有专家文本监督。
 - 逐回合校验 Town03 四阶段的 528 个自主测试回合和同一批专家帧上的动作误差。选定的 132 个回合包含在这 528 个中。Town01 开测前全部完成选模，学生独立测试 264 个回合，6,583 步。专家另开 264 个回合，6,688 步。逐帧按真实回执重算标签，核对帧号、生成 token、零接管、控制和验收条件。
-- 归档目录为 `$RTRA_HOME/runs/101-frozen-driving/<运行 ID>/`。以上原始实验共 59 个完成的运行，含本地单独进行的踏板回放。已逐个校验所有本地 `summary/SHA256SUMS`，并在本地核对 11 份 `checkpoints/student.pt` 与预选阶段哈希、9 个动作参数张量、提示和模型版本。完整训练日志、其他阶段权重、原始相机录像保留在对应运行端。额外回传了几段训练样例，以及上面两组的 Town01 场景 0 停车记录。
+- 重编号前的归档目录为 `$RTRA_HOME/runs/101-frozen-driving/<运行 ID>/`。以上原始实验共 59 个完成的运行，含本地单独进行的踏板回放。已逐个校验所有本地 `summary/SHA256SUMS`，并在本地核对 11 份 `checkpoints/student.pt` 与预选阶段哈希、9 个动作参数张量、提示和模型版本。完整训练日志、其他阶段权重、原始相机录像保留在对应运行端。额外回传了几段训练样例，以及上面两组的 Town01 场景 0 停车记录。
 - 所有正式训练共用种子 42，且各阶段重复使用少量路段。训练道路的轨迹分化、不同模型的选模阶段和重新渲染都会影响排序。当前只检验低速直道与静止前车任务，没有路口、红绿灯、行人、变道或连续长路线的验收数据，也未测量实时控制频率。不能据此判断完整驾驶基准上的表现。
 - 后续建议保持相机和两侧动作接口不变，分别随机改变起速、停车距离和接近时刻，保留无前车对照，并留出未参与训练的速度与距离组合。预先约定最低行进与停车表现，允许所有阶段都不合格。新实验应另选未使用过的路线做最终复验。
 
@@ -555,7 +555,7 @@ done
 
 ```bash
 "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" --variant focused --demos "$DEMO" \
-    --config experiments/101-frozen-driving/anticipate.toml
+    --config experiments/001-frozen-driving/anticipate.toml
 ```
 
 已有 `steadyFocus` 的复现仍用 `steady.toml` 和 `focus.txt`。恢复检查点继续严格核验提示。下面的离线对照先按原配置恢复已预选的两侧动作参数，再在同一冻结模型上分别组装两种提示输入，不改动原权重或原运行。
@@ -587,9 +587,9 @@ PYTHONPATH="$PWD/src" "$PYTHON" "$PROBE/artifacts/replay.py" "$NEW_ID"
 
 ### 去掉例句的对照
 
-用 `--variant focused --config experiments/101-frozen-driving/no_examples.toml` 选择[不带例句的 Skill](no_examples.txt)。从预测版系统提示中删掉示例说明和四条示例，保留驾驶规则、下一秒预测要求、逐帧问题和 10 个英文 token 的预算。每段从空历史开始，只回填本组生成的文字和真实执行回执。重点核对前车仍在视野中时，专家给油和制动两个阶段的文字及动作建议。
+用 `--variant focused --config experiments/001-frozen-driving/no_examples.toml` 选择[不带例句的 Skill](no_examples.txt)。从预测版系统提示中删掉示例说明和四条示例，保留驾驶规则、下一秒预测要求、逐帧问题和 10 个英文 token 的预算。每段从空历史开始，只回填本组生成的文字和真实执行回执。重点核对前车仍在视野中时，专家给油和制动两个阶段的文字及动作建议。
 
-另用 `--variant focused --config experiments/101-frozen-driving/action_first.toml` 仅替换无例句版的逐帧问题。先问当前纵向动作，再要求预判下一秒，观察 10 个 token 内能否给出决策。两组无例句配置共享同一份系统提示。
+另用 `--variant focused --config experiments/001-frozen-driving/action_first.toml` 仅替换无例句版的逐帧问题。先问当前纵向动作，再要求预判下一秒，观察 10 个 token 内能否给出决策。两组无例句配置共享同一份系统提示。
 
 两次本地回放均使用上文同一个 `steadyFocus` 检查点、Town03 两条训练路的 6 段专家录像和 152 个决策时刻。每次校验前一组已归档的摘要、权重指纹、步序、车速、净距和专家踏板后，将新生成的结果与前组逐帧对齐。无例句组只替换提示，未训练或执行学生动作。可按顺序复现，第二个脚本使用第一个脚本原始运行的已校验结果，三组文字及踏板提议汇总在第二次运行的 `summary/steps.csv`。
 
@@ -619,9 +619,9 @@ done
 
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-tokenReplay"
-PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/token_replay.py "$ID" \
+PYTHONPATH="$PWD/src" "$PYTHON" experiments/001-frozen-driving/token_replay.py "$ID" \
     --source 20261219T052218Z-1e986a0-s42-steadyFocus \
-    --config experiments/101-frozen-driving/action_first.toml
+    --config experiments/001-frozen-driving/action_first.toml
 ```
 
 正式回放 `20261219T231221Z-b8d0d1b-s42-tokenReplay`，提交 `b8d0d1b`，本地 RTX 5060。模型、示范与上节相同。共 6 组 × 152 帧，均未更新参数。前一次运行 `20261219T230827Z-b8d0d1b-s42-tokenReplay` 在 32 个 token 组中途收到终止信号，退出码 143，原因未确定。重新完整运行后，两次重叠的 16 份逐帧记录、2 份分组指标和 2 份分组 CSV 均逐字节一致。下表全部来自完整运行。
@@ -651,9 +651,9 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/token_replay.py "
 
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-observations"
-PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/token_replay.py "$ID" \
+PYTHONPATH="$PWD/src" "$PYTHON" experiments/001-frozen-driving/token_replay.py "$ID" \
     --source 20261219T052218Z-1e986a0-s42-steadyFocus \
-    --config experiments/101-frozen-driving/observations.toml
+    --config experiments/001-frozen-driving/observations.toml
 ```
 
 表中 MAE 为按片段等权的归一化动作误差。末位读出随预算变化，h10 始终在第 10 个 token 后读出。后四列均为取消提问后，制动帧按上节的 40 帧统计。减速词按首次首选 EOS 之前的完整回答匹配英文单词或短语 `slow down`、`brake` 或 `decelerate`，忽略大小写。取消提问后不再要求先写动作，故这里统计整段措辞，不与上一节的首行匹配直接比较。油刹并用指两项提议同时大于 0.05。
@@ -682,7 +682,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/token_replay.py "
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-joint32"
 PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
-    --config experiments/101-frozen-driving/continuation.toml --variant focused \
+    --config experiments/001-frozen-driving/continuation.toml --variant focused \
     --demos 20261219T044544Z-ccaf657-s42-demo
 ```
 
@@ -719,7 +719,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
 
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-sample32"
-PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+PYTHONPATH="$PWD/src" "$PYTHON" experiments/001-frozen-driving/sample_driving.py "$ID" \
     --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT" --fixed
 ```
 
@@ -744,7 +744,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py
 
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-natural"
-PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+PYTHONPATH="$PWD/src" "$PYTHON" experiments/001-frozen-driving/sample_driving.py "$ID" \
     --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --clip 74-stop-13 --max-tokens 512
 ```
 
@@ -769,7 +769,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py
 
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-predict32"
-PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+PYTHONPATH="$PWD/src" "$PYTHON" experiments/001-frozen-driving/sample_driving.py "$ID" \
     --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT"
 ```
 
@@ -801,7 +801,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py
 for fmt in padded plain
 do
     ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-direct-$fmt"
-    PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+    PYTHONPATH="$PWD/src" "$PYTHON" experiments/001-frozen-driving/sample_driving.py "$ID" \
         --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT" --direct "$fmt"
 done
 ```
@@ -830,7 +830,7 @@ done
 for history in with without
 do
     ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-decision-$history"
-    PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+    PYTHONPATH="$PWD/src" "$PYTHON" experiments/001-frozen-driving/sample_driving.py "$ID" \
         --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT" --decision-history "$history"
 done
 ```
@@ -866,7 +866,7 @@ done
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-decisionFit"
 PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
     --variant focused --demos 20261219T044544Z-ccaf657-s42-demo \
-    --config experiments/101-frozen-driving/decision_training.toml
+    --config experiments/001-frozen-driving/decision_training.toml
 ```
 
 先用独立后缀 `decisionFitCheck`、`--demos 20261219T044504Z-ccaf657-s42-demoCheck --smoke` 验证全流程。
@@ -906,7 +906,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
 id=20261220T081911Z-f110773-s42-decisionFit
 run="$RTRA_HOME/runs/101-frozen-driving/$id"
 report="$RTRA_HOME/reports/$id"
-web=experiments/101-frozen-driving/dashboard
+web=experiments/001-frozen-driving/dashboard
 mkdir -p "$report/source"
 .venv/bin/python "$web/pack.py" "$run" "$report/source/observations.zip"
 .venv/bin/python "$web/build.py" "$run" "$report/source/observations.zip" "$report/index.html"

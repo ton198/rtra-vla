@@ -1,5 +1,5 @@
 # Six response coefficients per vehicle are optimized on the six training roads.
-source = "runs/006-planner/20261218T125417Z-ff2532a-s42-train/checkpoints/policy.npz"
+source = "runs/000-planner/20261218T125417Z-ff2532a-s42-train/checkpoints/policy.npz"
 sha256 = "6c50189271afe2f16e1467e7169c1f0c8c2641f73d7f06932e3616fb11a3966e"
 [search]
 generations = 6

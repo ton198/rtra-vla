@@ -7,11 +7,12 @@ to held-out roads, and cannot estimate the score of a closed-loop camera.
 import argparse
 from pathlib import Path
 
-from rtra_vla.data.schema import Action, Layout, home
+from rtra_vla.data.schema import Action, home
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import read, save, write_text
 from rtra_vla.expert.controls import exclusive_pedals
 from rtra_vla.imitation.config import Plan
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.carla_world import CarlaWorld
 from rtra_vla.sim.record import trial
 
@@ -76,12 +77,7 @@ def main() -> None:
     if len(clips) != len(args.students) + 1:
         raise ValueError("Use distinct expert and student runs")
     paths = {
-        name: root
-        / "runs"
-        / folder.name
-        / Layout(root, name).version
-        / "artifacts"
-        / part
+        name: run_source(root / "runs" / folder.name, name) / "artifacts" / part
         for name, part in clips.items()
     }
     scenes = pilot.train_scenes[: plan.schedule.selection_roads]

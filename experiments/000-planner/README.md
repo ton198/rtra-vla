@@ -1,6 +1,6 @@
-# 006 · 从 CARLA 学习车辆控制策略
+# 000 · 从 CARLA 学习车辆控制策略
 
-目标是先训练能提供闭环示范的特权规划器，再单独验证前视学生。参考 [Think2Drive](https://www.ecva.net/papers/eccv_2024/papers_ECCV/papers/06129.pdf) 的特权观测、模型内策略优化与课程。006 使用低维状态、显式路线几何与学习的车辆响应；未复现 Dreamer 的视觉潜空间或原论文的动作表。独立初始化两个 32×32 隐层的 MLP。该规划器独立训练，模型实现在 [expert](../../src/rtra_vla/expert/) 下。
+目标是先训练能提供闭环示范的特权规划器，再单独验证前视学生。参考 [Think2Drive](https://www.ecva.net/papers/eccv_2024/papers_ECCV/papers/06129.pdf) 的特权观测、模型内策略优化与课程。000 使用低维状态、显式路线几何与学习的车辆响应；未复现 Dreamer 的视觉潜空间或原论文的动作表。独立初始化两个 32×32 隐层的 MLP。该规划器独立训练，模型实现在 [expert](../../src/rtra_vla/expert/) 下。
 
 ## 短课
 
@@ -25,7 +25,7 @@ ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42"
 .venv/bin/python scripts/train_expert.py "$ID-train" --port "$PORT"
 ```
 
-输出在 `$RTRA_HOME/runs/006-planner/<ID>/`。checkpoints/policy.npz 为仅需 NumPy 的已选择权重，按步候选保存在同目录。artifacts/transitions.npy 列顺序见 identify.py，逐回合 JSONL 包含帧号、状态、控制回执和结果。summary/metrics.json 保存动力学、训练、选模和评测信息。
+输出在 `$RTRA_HOME/runs/000-planner/<ID>/`。checkpoints/policy.npz 为仅需 NumPy 的已选择权重，按步候选保存在同目录。artifacts/transitions.npy 列顺序见 identify.py，逐回合 JSONL 包含帧号、状态、控制回执和结果。summary/metrics.json 保存动力学、训练、选模和评测信息。
 
 ## 车辆响应校准
 

@@ -17,6 +17,7 @@ from pathlib import Path
 from rtra_vla.data.schema import Layout
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import checksums, save, write_text
+from rtra_vla.sim.archives import run_source
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,10 @@ def trial(
     root: Path, topic: str, run_id: str, config: dict, seed: int
 ) -> Iterator[Path]:
     """Claim a fresh run directory, log versions, and seal a complete or failed run."""
-    path = root / "runs" / Layout(root, topic).version / Layout(root, run_id).version
+    parent = root / "runs" / Layout(root, topic).version
+    path = run_source(parent, run_id)
+    if path.parent != parent:
+        raise FileExistsError(f"Run ID already archived at {path}")
     path.mkdir(parents=True, exist_ok=False)
     summary = path / "summary"
     for folder in (summary, path / "checkpoints", path / "logs", path / "artifacts"):

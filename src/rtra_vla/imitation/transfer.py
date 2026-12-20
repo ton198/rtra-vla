@@ -9,9 +9,9 @@ import tomllib
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from rtra_vla.data.schema import Layout
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.expert.course import summary
+from rtra_vla.sim.archives import run_source
 from rtra_vla.sim.record import trial
 
 from .config import Plan
@@ -91,7 +91,7 @@ def evaluate_transfer(
 ) -> None:
     """Drive on a separate map first, then record the expert reference on the same roads."""
     topic = config.resolve().parent.name
-    source = root / "runs" / topic / Layout(root, source_id).version
+    source = run_source(root / "runs" / topic, source_id)
     original, origin = evaluation_plan(config, source, smoke)
     with roads.open("rb") as stream:
         transfer = Transfer(**tomllib.load(stream))
