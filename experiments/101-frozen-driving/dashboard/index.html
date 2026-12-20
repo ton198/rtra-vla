@@ -1,0 +1,112 @@
+<!doctype html>
+<!-- Offline evaluation shell. build.py inserts the verified run data and the WebP frame archive. -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>RTRA-VLA · 驾驶评测</title>
+    <style>
+      /*STYLES*/
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap top">
+        <div class="brand">
+          <svg viewBox="0 0 42 30" width="40" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M0 27 14 3h7L7 27zm11 0L25 3h7L18 27zm11 0 9-15 10 15h-8l-2-4-2 4z"
+            /></svg
+          >RTRA-VLA
+        </div>
+        <nav id="nav" aria-label="视图"></nav>
+        <div class="right">
+          <button id="about" class="icon" aria-label="实验信息" title="实验信息"></button
+          ><button class="outline" id="export"></button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap" id="main">
+      <div class="title">
+        <div class="row">
+          <h1 id="heading"></h1>
+          <div class="location" id="location"></div>
+        </div>
+        <div id="stageTabs" class="seg" aria-label="检查点"></div>
+      </div>
+      <div id="replay" class="layout">
+        <div class="left">
+          <section class="player" id="player" aria-label="仿真回放播放器">
+            <div class="picture" id="picture">
+              <img id="camera" alt="CARLA 前视相机实录" />
+              <div class="hudTop"><span id="sceneTag"></span><span id="frameTag"></span></div>
+              <div class="hudBottom">
+                <div>
+                  <small>车速</small>
+                  <div><b id="speed">–</b> m/s</div>
+                </div>
+                <div id="gapHud">
+                  <small>前车净距</small>
+                  <div><b id="gap">–</b> m</div>
+                </div>
+              </div>
+              <div id="hit" hidden>本步发生碰撞</div>
+            </div>
+            <div class="deck">
+              <input type="range" id="scrub" min="0" value="0" aria-label="选择时间步" />
+              <div class="bar">
+                <button id="play" aria-label="播放"></button><button id="prev" aria-label="上一帧"></button
+                ><button id="next" aria-label="下一帧"></button>
+                <div id="time"></div>
+                <div class="grow"></div>
+                <button id="loop" aria-label="循环播放" title="循环播放"></button>
+                <select id="rate" aria-label="播放倍速">
+                  <option value=".25">0.25×</option>
+                  <option value=".5" selected>0.5×</option>
+                  <option value="1">1×</option>
+                  <option value="2">2×</option>
+                </select>
+                <button id="full" title="全屏" aria-label="全屏"></button>
+              </div>
+            </div>
+          </section>
+          <section class="card telemetry">
+            <div class="cardhead">
+              <h2 id="signalTitle"></h2>
+              <div class="keys" id="keys"></div>
+            </div>
+            <div id="signal" class="chart"></div>
+            <div class="gauges" id="gauges"></div>
+          </section>
+        </div>
+        <aside>
+          <section class="card library" id="library"></section>
+          <section class="card outcome" id="outcome"></section>
+          <section class="card answer" id="answer"></section>
+        </aside>
+        <section class="card wide" id="expertGrid" hidden></section>
+      </div>
+      <div id="overview" hidden></div>
+      <div id="training" hidden></div>
+      <footer>
+        <span>RTRA-VLA　 /　 EXP 101　 ·　 Qwen3-VL-2B-Instruct</span
+        ><span>CARLA 0.9.16　 ·　 10 Hz　 ·　 h32</span>
+      </footer>
+    </main>
+    <dialog id="info">
+      <div class="cardhead">
+        <h2>实验信息</h2>
+        <button id="close" class="icon" aria-label="关闭"></button>
+      </div>
+      <div id="details"></div>
+    </dialog>
+    <script>
+      const DATA=/*DATA*/;const FRAMES=/*FRAMES*/;
+    </script>
+    <script>
+      /*APP*/
+    </script>
+  </body>
+</html>

@@ -893,3 +893,23 @@ PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
 - 同一初始权重在上一轮独立闭环通过 7/12，本轮复测 3/12，两次回放 MAE 均为 0.13475。闭环重置存在波动，单种子四条路不支持推断稳定提升。在线第二阶段的回放误差更低，闭环表现却下降，保留预先选中的 online-1。
 
 本地已验收 `$RTRA_HOME/runs/101-frozen-driving/20261220T081911Z-f110773-s42-decisionFit/summary/`。完整日志、仿真轨迹与检查点保留在清华服务器同一运行目录。
+
+### 决策提示评测网页和视频
+
+`dashboard/` 为上述 decisionFit 运行制作离线报告。入口是生成的 `index.html`，可直接用浏览器打开。闭环页切换模型时保留相对步数，四个模型实际走过的轨迹各自独立。专家页在相同的观测和专家动作历史下比较四个模型的预测。相机和车速为执行前观测，碰撞和回合结果来自执行后的状态。32 个 token 的原文可能在句中截断。
+
+本地 `$RTRA_HOME/reports/20261220T081911Z-f110773-s42-decisionFit/` 保存网页、48 行闭环 CSV、并排视频及 `source/observations.zip`。已回传 144 份测试 JSONL，专家轨迹从示范运行读取。完整原始 RGB 数组、训练日志和权重仍在服务器。网页包含全部 1,449 帧及六组历史提示评估摘要。视频按仿真步同步训练前和 online-1，0.5 倍速播放，提前结束的回合停在最后一张观测，标明结果。
+
+以下命令从仓库根目录运行。`pack.py` 在有原始数组的机器上使用 NumPy 和 Pillow 转码一次，已有帧包时跳过。构建需要本轮和示范运行的摘要、测试 JSONL 及 `build.py` 列出的六份历史运行摘要。构建后可用安装了 Playwright 和 Chromium 的独立环境核对所有帧与 CSV，视频导出还需 FFmpeg、libx264 和中文字体。已有同名帧包或视频时使用新的输出目录。
+
+```sh
+id=20261220T081911Z-f110773-s42-decisionFit
+run="$RTRA_HOME/runs/101-frozen-driving/$id"
+report="$RTRA_HOME/reports/$id"
+web=experiments/101-frozen-driving/dashboard
+mkdir -p "$report/source"
+.venv/bin/python "$web/pack.py" "$run" "$report/source/observations.zip"
+.venv/bin/python "$web/build.py" "$run" "$report/source/observations.zip" "$report/index.html"
+uv run --no-project --with playwright python "$web/verify.py" "$report/index.html" "$report/episodes.csv"
+uv run --no-project --with playwright python "$web/movie.py" "$report/index.html" "$report/comparison.mp4"
+```
