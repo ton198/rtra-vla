@@ -17,12 +17,12 @@ from PIL import Image
 from rtra_vla.data.schema import Action
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import lines, read
-from rtra_vla.planner.controls import Controller
-from rtra_vla.planner.course import Exercise, drive, summary
-from rtra_vla.rl.curriculum import Course
-from rtra_vla.sft.evaluation import action_metrics
+from rtra_vla.expert.controls import Controller
+from rtra_vla.expert.course import Exercise, drive, summary
 from rtra_vla.sim.carla_world import CarlaWorld
+from rtra_vla.sim.curriculum import Course
 from rtra_vla.sim.interface import Observation
+from rtra_vla.vla.metrics import action_metrics
 
 from .policy import Camera, Decision, Driver
 from .training import Sample, moving_brake

@@ -20,10 +20,9 @@ from transformers import (
 
 from rtra_vla.data.schema import Action
 from rtra_vla.data.tokenization import BUDGET
-from rtra_vla.rl.online import frame_window
-from rtra_vla.sft.model import DrivingModel, Inputs, controls
-from rtra_vla.sft.windows import Batch, Collator, Window
 from rtra_vla.sim.interface import Observation
+from rtra_vla.vla.model import DrivingModel, Inputs, controls
+from rtra_vla.vla.windows import Batch, Collator, Window, frame_window
 
 
 @dataclass(frozen=True)

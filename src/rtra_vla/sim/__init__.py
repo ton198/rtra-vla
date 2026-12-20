@@ -1,1 +1,1 @@
-"""Synchronous simulated driving. Model training and checkpoint handling live in rl."""
+"""Synchronous CARLA observations, road splits and scoring shared by driver and expert."""

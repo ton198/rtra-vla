@@ -1,6 +1,14 @@
-# Frozen camera course. Only dimensions and original text come from the SFT config.
-architecture = "experiments/002-sft/train.toml"
-pilot = "experiments/005-curriculum/train.toml"
+# Base recipe for the frozen-backbone experiment and its prompt comparisons.
+architecture = "configs/vla.toml"
+pilot = "configs/course.toml"
+clip_norm = 1.0
+original_prompt = """You are driving the ego vehicle. Each frame gives a front camera image and speed in m/s.
+
+Use only observations so far and past actions. Continue your driving assessment across frames.
+
+Establish a clear intention early. Track relevant risks, keep uncertainty when evidence is limited, and revise your plan as soon as new evidence warrants it.
+
+Write exactly 10 English tokens per frame. A thought may span frames. Do not output control values."""
 skill = "skill.txt"
 teacher = "runs/006-planner/20261218T130117Z-11ec685-s42-refine/checkpoints/policy.npz"
 teacher_sha256 = "770d5c667763e0ff464724bd9dac7071bcaec7559b54784a6173f216822d2edc"

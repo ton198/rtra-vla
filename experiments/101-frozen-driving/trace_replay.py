@@ -10,10 +10,10 @@ from pathlib import Path
 from rtra_vla.data.schema import Action, Layout, home
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import read, save, write_text
+from rtra_vla.expert.controls import exclusive_pedals
 from rtra_vla.imitation.config import Plan
-from rtra_vla.planner.controls import exclusive_pedals
-from rtra_vla.planner.record import trial
 from rtra_vla.sim.carla_world import CarlaWorld
+from rtra_vla.sim.record import trial
 
 
 def replay(world: CarlaWorld, scene: int, commands: list[Action]) -> dict:

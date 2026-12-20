@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("peft")
 pytest.importorskip("carla")
 
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import lines, save
+from rtra_vla.expert.course import syllabus
 from rtra_vla.imitation.config import Plan
 from rtra_vla.imitation.episodes import compare, replay_demonstrations
 from rtra_vla.imitation.policy import Driver
@@ -23,7 +23,6 @@ from rtra_vla.imitation.training import (
     initialize_output,
     restore,
 )
-from rtra_vla.planner.course import syllabus
 from tests.imitation.test_policy import camera_fixture, observation
 
 CONFIG = Path("experiments/101-frozen-driving/train.toml")
@@ -34,9 +33,9 @@ def test_schedule() -> None:
     a = Plan.load(CONFIG, "original", False)
     b = Plan.load(CONFIG, "skill", False)
     assert a.simulation() == b.simulation()
-    assert a.sft.prompt != b.sft.prompt and replace(a.sft, prompt=b.sft.prompt) == b.sft
-    assert "Do not overthink" in b.sft.prompt
-    assert a.sft.rank == b.sft.rank == 0
+    assert a.prompt != b.prompt and a.model == b.model
+    assert "Do not overthink" in b.prompt
+    assert a.camera()["rank"] == b.camera()["rank"] == 0
     assert a.schedule == b.schedule
     with pytest.raises(ValueError):
         replace(a.schedule, teacher_probability=[0.0, 0.25])
@@ -200,3 +199,17 @@ def test_student_collection_only(smoke: bool, tmp_path: Path) -> None:
     right.write_text('base = "left.toml"')
     with pytest.raises(ValueError, match="Circular"):
         Plan.load(left, "original", smoke)
+
+
+def test_shared_expert_course() -> None:
+    """Use the same training and held-out roads and keep existing expert checkpoints resolvable."""
+    from rtra_vla.expert.experiment import Schedule
+    from rtra_vla.sim.config import Pilot
+
+    expert = Schedule.load(Path("configs/expert/train.toml"))
+    plan = Plan.load(CONFIG.with_name("decision_training.toml"), "focused", False)
+    assert expert.topic == "006-planner"
+    assert Path(plan.schedule.teacher).parts[:2] == ("runs", expert.topic)
+    assert Pilot.load(Path(expert.curriculum)) == plan.pilot
+    assert plan.model.frames == 8 and plan.schedule.decision_tokens == 32
+    assert plan.schedule.clip_norm == 1.0

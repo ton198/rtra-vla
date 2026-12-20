@@ -1,7 +1,4 @@
-"""Resolve the frozen camera, simulation and imitation budgets from tracked settings.
-
-The original SFT data releases, adapter ranks, RL actor and optimizer are unused.
-"""
+"""Resolve the frozen-camera training recipe against shared VLA and CARLA settings."""
 
 import math
 import re
@@ -10,10 +7,10 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from rtra_vla.data.tokenization import BUDGET, MODEL, REVISION
-from rtra_vla.planner.controls import DT
-from rtra_vla.rl.carla_experiment import Pilot
-from rtra_vla.sft.config import Config
-from rtra_vla.sft.windows import validate_question
+from rtra_vla.expert.controls import DT
+from rtra_vla.sim.config import Pilot
+from rtra_vla.vla.config import ModelConfig
+from rtra_vla.vla.windows import validate_question
 
 from .training import Budget, pairs_per_batch, validate_logits, validate_pair_weight
 
@@ -74,6 +71,8 @@ class Schedule:
     """Keep teacher, split and training budgets identical across the paired prompts."""
 
     architecture: str
+    original_prompt: str
+    clip_norm: float
     pilot: str
     skill: str
     teacher: str
@@ -106,6 +105,17 @@ class Schedule:
             or type(self.deterministic_updates) is not bool
         ):
             raise ValueError("Invalid seed or stage")
+        if (
+            not isinstance(self.original_prompt, str)
+            or not self.original_prompt.strip()
+        ):
+            raise ValueError("Require a nonempty original prompt")
+        if (
+            type(self.clip_norm) not in (int, float)
+            or not math.isfinite(self.clip_norm)
+            or self.clip_norm <= 0
+        ):
+            raise ValueError("Invalid gradient norm limit")
         if type(self.selection_roads) is not int or self.selection_roads < 1:
             raise ValueError("Need at least one training road for checkpoint selection")
         if (
@@ -167,7 +177,8 @@ class Plan:
     """One resolved and validated course. Prompt choice never changes the demonstrations."""
 
     schedule: Schedule
-    sft: Config
+    model: ModelConfig
+    prompt: str
     pilot: Pilot
     smoke: bool
     frame_question: str | None
@@ -185,17 +196,13 @@ class Plan:
             # Never apply an inherited constant-logit initialization after loading weights.
             fields["initial_logits"] = None
         cfg = Schedule(**fields)
-        sft = Config.load(Path(cfg.architecture))
+        model = ModelConfig.load(Path(cfg.architecture))
         pilot = Pilot.load(Path(cfg.pilot))
-        if (
-            pilot.dt != DT
-            or not pilot.course
-            or cfg.selection_roads > len(pilot.train_scenes)
-        ):
+        if pilot.dt != DT or cfg.selection_roads > len(pilot.train_scenes):
             raise ValueError("Require a 10 Hz course with enough training roads")
         if variant not in VARIANTS or (variant == "focused" and cfg.focus is None):
             raise ValueError(f"Unsupported prompt variant {variant} for {path}")
-        prompt = sft.prompt
+        prompt = cfg.original_prompt
         question = None
         if variant in ("skill", "focused"):
             variant_file = cfg.skill
@@ -207,7 +214,6 @@ class Plan:
             raise ValueError("Expected a nonempty driving prompt")
         if variant != "demonstrate":
             prompt = decision_prompt(prompt, cfg.decision_tokens)
-        sft = replace(sft, rank=0, alpha=0, prompt=prompt)
         if smoke:
             cfg = replace(
                 cfg,
@@ -225,7 +231,7 @@ class Plan:
                 validation_scenes=pilot.validation_scenes[:1],
                 course=replace(pilot.course, lessons=lessons, min_passes=1),
             )
-        return cls(cfg, sft, pilot, smoke, question)
+        return cls(cfg, model, prompt, pilot, smoke, question)
 
     @property
     def pre_joint_stage(self) -> str:
@@ -244,8 +250,8 @@ class Plan:
             "held_out": self.pilot.validation_scenes,
             "course": asdict(self.pilot.course),
             "advanced": self.schedule.advanced,
-            "width": self.sft.width,
-            "height": self.sft.height,
+            "width": self.model.width,
+            "height": self.model.height,
             "smoke": self.smoke,
         }
 
@@ -255,12 +261,13 @@ class Plan:
             "model": MODEL,
             "revision": REVISION,
             "budget": self.schedule.decision_tokens,
-            "frames": self.sft.frames,
-            "head_width": self.sft.head_width,
-            "embedding_width": self.sft.embedding_width,
-            "rank": self.sft.rank,
-            "prompt": self.sft.prompt,
-            "clip_norm": self.sft.clip_norm,
+            "frames": self.model.frames,
+            "head_width": self.model.head_width,
+            "embedding_width": self.model.embedding_width,
+            # Historical camera manifests record zero for a native backbone.
+            "rank": 0,
+            "prompt": self.prompt,
+            "clip_norm": self.schedule.clip_norm,
             **({"speed_format": "plain"} if self.schedule.plain_speed else {}),
             **(
                 {"frame_question": self.frame_question}

@@ -7,7 +7,7 @@ from matching points in different drives. These helpers never alter the controls
 from torch import Tensor
 
 from rtra_vla.data.schema import Action
-from rtra_vla.sft.model import normalized
+from rtra_vla.vla.model import normalized
 
 
 def effort(action: Action) -> float:

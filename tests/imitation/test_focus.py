@@ -8,7 +8,6 @@ import pytest
 from PIL import Image
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("peft")
 pytest.importorskip("carla")
 from transformers import AutoProcessor, GenerationConfig
 
@@ -16,7 +15,7 @@ from rtra_vla.data.schema import home
 from rtra_vla.data.tokenization import REVISION, load_student
 from rtra_vla.imitation.config import Plan
 from rtra_vla.imitation.policy import Camera, QwenSampler
-from rtra_vla.sft.windows import Collator, Window
+from rtra_vla.vla.windows import Collator, Window
 from tests.qwen import tiny_model
 
 CONFIG = Path("experiments/101-frozen-driving/steady.toml")
@@ -32,7 +31,7 @@ def test_focused_condition() -> None:
         assert (
             control.frame_question is None and "frame_question" not in control.camera()
         )
-        assert control.sft.prompt != focus.sft.prompt
+        assert control.prompt != focus.prompt
     assert focus.frame_question == focus.camera()["frame_question"]
     with pytest.raises(ValueError):
         Plan.load(CONFIG.with_name("train.toml"), "focused", False)
@@ -45,13 +44,13 @@ def test_anticipation_changes_only_instructions() -> None:
     baseline = Plan.load(CONFIG, "focused", False)
     candidate = Plan.load(CONFIG.with_name("anticipate.toml"), "focused", False)
     assert candidate.frame_question != baseline.frame_question
-    assert candidate.sft.prompt != baseline.sft.prompt
+    assert candidate.prompt != baseline.prompt
     assert (
         replace(candidate.schedule, focus=baseline.schedule.focus) == baseline.schedule
     )
     assert candidate.simulation() == baseline.simulation()
     assert candidate.camera() == baseline.camera() | {
-        "prompt": candidate.sft.prompt,
+        "prompt": candidate.prompt,
         "frame_question": candidate.frame_question,
     }
 
@@ -60,11 +59,11 @@ def test_prediction_without_examples() -> None:
     """Only the worked examples may differ between the two prediction prompts."""
     original = Plan.load(CONFIG.with_name("anticipate.toml"), "focused", False)
     candidate = Plan.load(CONFIG.with_name("no_examples.toml"), "focused", False)
-    instructions, marker, examples = original.sft.prompt.partition(
+    instructions, marker, examples = original.prompt.partition(
         "\n\nStyle examples only."
     )
     assert marker and examples
-    assert candidate.sft.prompt == instructions
+    assert candidate.prompt == instructions
     assert candidate.camera() == original.camera() | {"prompt": instructions}
     assert (
         replace(candidate.schedule, focus=original.schedule.focus) == original.schedule
@@ -121,7 +120,7 @@ def test_focus_framing(config: Path) -> None:
         ids = torch.arange(20).reshape(2, 10)
     else:
         student = load_student(root)
-        examples = [student.check(x) for x in plan.sft.prompt.splitlines()[-4:]]
+        examples = [student.check(x) for x in plan.prompt.splitlines()[-4:]]
         assert all(x.error is None for x in examples)
         ids = torch.tensor([x.ids for x in examples[:2]])
     processor = AutoProcessor.from_pretrained(
@@ -129,15 +128,15 @@ def test_focus_framing(config: Path) -> None:
     )
     collate = Collator(
         processor,
-        plan.sft.prompt,
-        plan.sft.width,
-        plan.sft.height,
+        plan.prompt,
+        plan.model.width,
+        plan.model.height,
         frame_question=plan.frame_question,
     )
-    images = [Image.new("RGB", (plan.sft.width, plan.sft.height))] * 2
+    images = [Image.new("RGB", (plan.model.width, plan.model.height))] * 2
     batch = collate([Window("focus", 0, images, [1.0, 2.0], ids, torch.zeros(2, 4))])
     text = processor.tokenizer.decode(batch.ids[0])
-    assert text.count(plan.sft.prompt) == 1
+    assert text.count(plan.prompt) == 1
     question = f"{plan.frame_question}\n" if plan.frame_question else ""
     assert text.count("<|im_start|>user\n<|vision_start|>") == 2
     for i, end in enumerate(batch.readouts):
@@ -158,14 +157,14 @@ def test_prediction_first_h32() -> None:
     processor = AutoProcessor.from_pretrained(
         home() / "models" / REVISION, local_files_only=True
     )
-    model = tiny_model(rank=0)
+    model = tiny_model()
     config = GenerationConfig.from_pretrained(
         home() / "models" / REVISION, local_files_only=True
     )
     control = Camera(
         model,
-        Collator(processor, plan.sft.prompt, plan.sft.width, plan.sft.height),
-        plan.sft.frames,
+        Collator(processor, plan.prompt, plan.model.width, plan.model.height),
+        plan.model.frames,
         decision_tokens=plan.schedule.decision_tokens,
         sampler=QwenSampler(config, torch.device("cpu"), plan.schedule.seed),
     )
@@ -204,7 +203,7 @@ def test_direct_speed_alignment() -> None:
     prompt = CONFIG.with_name("direct_forecast.txt").read_text().strip()
     assert "Avoid restating measurements" in prompt and "0.1 seconds" in prompt
     camera = Camera(
-        tiny_model(rank=0), Collator(processor, prompt, 64, 64), 8, decision_tokens=32
+        tiny_model(), Collator(processor, prompt, 64, 64), 8, decision_tokens=32
     )
     plain = camera.with_prompt(prompt, plain_speed=True)
     image = Image.new("RGB", camera.collate.size)

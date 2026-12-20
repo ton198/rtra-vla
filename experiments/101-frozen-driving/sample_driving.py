@@ -26,7 +26,7 @@ from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import demonstration_source, load_camera, open_course
 from rtra_vla.imitation.policy import Camera
 from rtra_vla.imitation.training import Sample, fingerprint, restore
-from rtra_vla.planner.record import trial
+from rtra_vla.sim.record import trial
 
 
 def response_stats(samples: list[Sample], camera: Camera) -> dict:
@@ -161,7 +161,7 @@ def evaluate(
             source / "checkpoints" / f"{stage}.pt",
             settings["stage_sha256"],
             camera,
-            plan.sft.prompt,
+            plan.prompt,
         )
         before = fingerprint(camera.model)
         if before != baseline["fit"]["parameters"]:

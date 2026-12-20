@@ -7,7 +7,6 @@ import pytest
 from PIL import Image
 
 pytest.importorskip("torch")
-pytest.importorskip("peft")
 
 from rtra_vla.data.schema import Action
 from rtra_vla.data.storage import lines, read

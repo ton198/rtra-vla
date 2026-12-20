@@ -11,11 +11,11 @@ import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("peft")
 pytest.importorskip("carla")
 
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import lines, save
+from rtra_vla.expert.course import syllabus
 from rtra_vla.imitation.approaches import (
     CommandReplay,
     approaches,
@@ -26,7 +26,6 @@ from rtra_vla.imitation.config import Plan
 from rtra_vla.imitation.episodes import replay_demonstrations
 from rtra_vla.imitation.pedals import pedal_difference_loss
 from rtra_vla.imitation.training import Budget, MatchedPairs, deterministic_kernels, fit
-from rtra_vla.planner.course import syllabus
 from tests.imitation.test_policy import camera_fixture, observation
 
 CONFIG = Path("experiments/101-frozen-driving/paired.toml")

@@ -6,14 +6,13 @@ from pathlib import Path
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("peft")
 pytest.importorskip("carla")
 
 from rtra_vla.data.storage import save
+from rtra_vla.expert.controls import exclusive_pedals
 from rtra_vla.imitation.config import Plan
 from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.policy import Driver
-from rtra_vla.planner.controls import exclusive_pedals
 from tests.imitation.test_policy import camera_fixture, observation
 
 
@@ -79,7 +78,7 @@ def test_completed_student(tmp_path: Path) -> None:
         evaluation_plan(path.with_name("autonomous.toml"), tmp_path, True)
     alternate = tmp_path / "net.toml"
     alternate.write_text(f'base = "{path.resolve()}"\nactuation = "net"\n')
-    (tmp_path / "skill.txt").write_text(plan.sft.prompt)
+    (tmp_path / "skill.txt").write_text(plan.prompt)
     with pytest.raises(ValueError, match="execution mode"):
         evaluation_plan(alternate, tmp_path, True)
     save(summary / "run.json", {"run_id": tmp_path.name, "status": "running"})

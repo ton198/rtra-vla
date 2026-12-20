@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("torch")
-pytest.importorskip("peft")
 pytest.importorskip("carla")
 
 from rtra_vla.imitation.config import Plan

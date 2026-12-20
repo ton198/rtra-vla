@@ -1,0 +1,6 @@
+# Camera window and action MLP widths. Training schedules belong to each experiment.
+frames = 8
+width = 512
+height = 288
+head_width = 1024
+embedding_width = 256

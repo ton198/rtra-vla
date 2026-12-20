@@ -20,8 +20,8 @@ from torch import Tensor, nn
 from rtra_vla.data.schema import Action
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.tokenization import BUDGET, REVISION
-from rtra_vla.sft.evaluation import action_metrics
-from rtra_vla.sft.model import DrivingModel, action_losses, controls
+from rtra_vla.vla.metrics import action_metrics
+from rtra_vla.vla.model import DrivingModel, action_losses, controls
 
 from .pedals import pedal_difference_loss
 from .policy import Camera, Decision

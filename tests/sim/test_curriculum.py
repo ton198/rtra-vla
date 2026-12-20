@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from rtra_vla.rl.curriculum import Course, Lesson
+from rtra_vla.sim.config import Pilot
+from rtra_vla.sim.curriculum import Course, Lesson
 from rtra_vla.sim.interface import Observation, Transition
 
 
@@ -70,40 +71,26 @@ def test_promotion(course: Course) -> None:
 
 
 def test_schedule(tmp_path: Path) -> None:
-    """Keep legacy pilot configuration compatible and smoke tests limited to stage one."""
-    pytest.importorskip("torch")
-    pytest.importorskip("peft")
-    pytest.importorskip("carla")
-    from rtra_vla.rl.carla_experiment import Pilot
-
-    source = Path("experiments/005-curriculum/train.toml")
+    """Accept the shared course and reject leakage, duplicated scenes and invalid gates."""
+    source = Path("configs/course.toml")
     pilot = Pilot.load(source)
-    prior = Pilot.load(Path("experiments/004-closed-loop/train.toml"))
-    assert "course" not in prior.settings() and prior.smoke().horizon == 4
-    assert pilot.sha256 == prior.sha256 and len(pilot.course.lessons) == 3
-    assert len(pilot.smoke().course.lessons) == 1
-    for replacement in ("min_passes = 5", "min_passes = 0"):
+    assert len(pilot.course.lessons) == 3
+    for old, new, message in [
+        ("min_passes = 3", "min_passes = 5", "Pass count"),
+        ("min_passes = 3", "min_passes = 0", "pass count"),
+        ("[74, 76, 88, 14]", "[0, 76, 88, 14]", "held out"),
+        ("[74, 76, 88, 14]", "[74, 74, 88, 14]", "Repeated"),
+        ("[74, 76, 88, 14]", "[75, 76, 88, 14]", "even"),
+    ]:
         path = tmp_path / "invalid.toml"
-        path.write_text(source.read_text().replace("min_passes = 3", replacement))
-        with pytest.raises(ValueError, match="[Pp]ass count"):
+        path.write_text(source.read_text().replace(old, new))
+        with pytest.raises(ValueError, match=message):
             Pilot.load(path)
 
 
-def test_exploration() -> None:
-    """Vary longitudinal exploration only and preserve the inherited offline settings."""
-    pytest.importorskip("torch")
-    pytest.importorskip("peft")
-    pytest.importorskip("carla")
-    from rtra_vla.rl.carla_experiment import Pilot
-    from rtra_vla.rl.config import Settings
-
-    origin = Settings.load(Path("experiments/003-continuous-rl/train.toml"), 0)
-    pilot = Pilot.load(Path("experiments/005-curriculum/train.toml"))
-    baseline = replace(pilot, sigma=None)
-    assert "sigma" not in baseline.settings()
-    assert baseline.policy_settings(origin).sigma == origin.sigma
-    effective = pilot.policy_settings(origin)
-    assert effective.sigma == [origin.sigma[0], 2.5, 2.0]
-    assert replace(effective, sigma=origin.sigma) == baseline.policy_settings(origin)
-    with pytest.raises(ValueError, match="standard deviations"):
-        replace(pilot, sigma=[0.1, 0.0, 1.0]).policy_settings(origin)
+def test_course_required(tmp_path: Path) -> None:
+    """Report the input path when an incomplete configuration omits the course."""
+    path = tmp_path / "missing.toml"
+    path.write_text('map_name = "Town03"\n')
+    with pytest.raises(TypeError, match="missing.toml"):
+        Pilot.load(path)

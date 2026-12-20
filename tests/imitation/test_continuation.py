@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("peft")
 pytest.importorskip("carla")
 
 from rtra_vla.data.sources import sha256
@@ -38,7 +37,7 @@ def test_continuation_inputs() -> None:
     control = Plan.load(CONFIG.with_name("observations.toml"), "focused", False)
     assert plan.simulation() == control.simulation()
     assert plan.camera() == control.camera() | {
-        "prompt": control.sft.prompt.replace("10 English tokens", "32 English tokens"),
+        "prompt": control.prompt.replace("10 English tokens", "32 English tokens"),
         "budget": 32,
     }
     assert plan.frame_question is None
@@ -114,15 +113,15 @@ def test_pinned_transfer_and_joint_fit(tmp_path: Path) -> None:
         np.random.default_rng(42),
         1.0,
         out,
-        plan.sft.prompt,
+        plan.prompt,
     )
     assert report["initial_parameters"] == before
     assert report["encoder_gradient"] > 0 and report["head_gradient"] > 0
     assert report["backbone_gradients"] == 0
     assert all(report["parameters"][k] != before[k] for k in before)
-    restore(out, report["sha256"], camera, plan.sft.prompt)
+    restore(out, report["sha256"], camera, plan.prompt)
     with pytest.raises(ValueError, match="width"):
-        restore(out, report["sha256"], old, plan.sft.prompt)
+        restore(out, report["sha256"], old, plan.prompt)
     # An explicit stage can differ from the student chosen by the old training run.
     (source / "checkpoints/online-1.pt").write_bytes(checkpoint.read_bytes())
     save(
@@ -168,9 +167,7 @@ def test_sampling_plan() -> None:
 def test_decision_training_plan() -> None:
     """Use the sampled h32 decision prompt as written and pin the evaluated checkpoint."""
     plan = Plan.load(CONFIG.with_name("decision_training.toml"), "focused", False)
-    assert (
-        plan.sft.prompt == CONFIG.with_name("driving_decision.txt").read_text().strip()
-    )
+    assert plan.prompt == CONFIG.with_name("driving_decision.txt").read_text().strip()
     assert plan.camera()["speed_format"] == "plain"
     assert plan.camera()["budget"] == 32 and plan.schedule.decoding == "qwen"
     assert plan.schedule.warm_start.stage == "online-1"

@@ -11,7 +11,7 @@ from PIL import Image
 
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import lines, read
-from rtra_vla.rl.curriculum import stable_stop
+from rtra_vla.sim.curriculum import stable_stop
 from rtra_vla.sim.interface import Observation, Simulator, Transition
 
 from .policy import Camera, Decision, Driver

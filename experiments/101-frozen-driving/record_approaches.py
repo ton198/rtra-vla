@@ -14,7 +14,7 @@ from rtra_vla.imitation.approaches import assess_approaches, record_approaches
 from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import demonstration_source, load_camera, open_course
 from rtra_vla.imitation.training import fingerprint, restore
-from rtra_vla.planner.record import trial
+from rtra_vla.sim.record import trial
 
 
 def main() -> None:
@@ -50,7 +50,7 @@ def main() -> None:
         camera = load_camera(root, plan)
         camera.model.requires_grad_(False)
         restore(
-            source / "checkpoints/student.pt", origin["sha256"], camera, plan.sft.prompt
+            source / "checkpoints/student.pt", origin["sha256"], camera, plan.prompt
         )
         artifacts = directory / "artifacts"
         with open_course(root, plan, args.port, directory, camera) as room:

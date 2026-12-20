@@ -11,8 +11,8 @@ from pathlib import Path
 
 from rtra_vla.data.schema import Layout
 from rtra_vla.data.storage import save, write_text
-from rtra_vla.planner.controls import exclusive_pedals
-from rtra_vla.planner.record import trial
+from rtra_vla.expert.controls import exclusive_pedals
+from rtra_vla.sim.record import trial
 
 from .config import Plan, Schedule
 from .episodes import autonomous
@@ -135,7 +135,7 @@ def evaluate_actuation(
                     source / "checkpoints" / f"{name}.pt",
                     checksum,
                     camera,
-                    plan.sft.prompt,
+                    plan.prompt,
                 )
                 before = fingerprint(camera.model)
                 row = {"split": split, "parameters": before, "modes": {}}

@@ -11,8 +11,8 @@ from pathlib import Path
 
 from rtra_vla.data.schema import Layout
 from rtra_vla.data.storage import save, write_text
-from rtra_vla.planner.course import summary
-from rtra_vla.planner.record import trial
+from rtra_vla.expert.course import summary
+from rtra_vla.sim.record import trial
 
 from .config import Plan
 from .episodes import autonomous
@@ -109,7 +109,7 @@ def evaluate_transfer(
         camera = load_camera(root, plan)
         camera.model.requires_grad_(False)
         restore(
-            source / "checkpoints/student.pt", origin["sha256"], camera, plan.sft.prompt
+            source / "checkpoints/student.pt", origin["sha256"], camera, plan.prompt
         )
         before = fingerprint(camera.model)
         output = directory / "artifacts"

@@ -29,9 +29,9 @@ from rtra_vla.imitation.experiment import load_camera
 from rtra_vla.imitation.history import history_delta
 from rtra_vla.imitation.policy import Camera
 from rtra_vla.imitation.training import Sample, fingerprint, restore
-from rtra_vla.planner.record import trial
-from rtra_vla.sft.model import controls
-from rtra_vla.sft.windows import Collator
+from rtra_vla.sim.record import trial
+from rtra_vla.vla.model import controls
+from rtra_vla.vla.windows import Collator
 
 EXPERIMENT = Path(__file__).resolve().parent
 WIDTHS = (BUDGET, 32, 64)
@@ -172,9 +172,9 @@ def _sweep(camera: Camera, plan: Plan, clips: list[Recording], path: Path) -> di
     for width in WIDTHS:
         collate = Collator(
             camera.collate.processor,
-            decision_prompt(plan.sft.prompt, width),
-            plan.sft.width,
-            plan.sft.height,
+            decision_prompt(plan.prompt, width),
+            plan.model.width,
+            plan.model.height,
             frame_question=plan.frame_question,
         )
         for mode in ("with", "without"):
@@ -245,7 +245,7 @@ def main() -> None:
     files = json.loads(manifest.read_text())["train"]["files"]
     clips = [
         read_recording(
-            demo / "artifacts/train", name, files, (plan.sft.width, plan.sft.height)
+            demo / "artifacts/train", name, files, (plan.model.width, plan.model.height)
         )
         for name in CLIPS
     ]
@@ -256,9 +256,7 @@ def main() -> None:
     ):
         raise ValueError("Require teacher-controlled histories")
     camera = load_camera(root, plan)
-    restore(
-        source / "checkpoints/student.pt", origin["sha256"], camera, plan.sft.prompt
-    )
+    restore(source / "checkpoints/student.pt", origin["sha256"], camera, plan.prompt)
     camera.model.requires_grad_(False)
     cfg = {
         "source": origin,
@@ -269,7 +267,7 @@ def main() -> None:
         "history_text": [True, False],
         "cameras": [
             candidate.camera()
-            | {"budget": k, "prompt": decision_prompt(candidate.sft.prompt, k)}
+            | {"budget": k, "prompt": decision_prompt(candidate.prompt, k)}
             for k in WIDTHS
         ],
     }

@@ -15,7 +15,7 @@ from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import load_camera, open_course
 from rtra_vla.imitation.holding import extend_stop
 from rtra_vla.imitation.training import fingerprint, restore
-from rtra_vla.planner.record import trial
+from rtra_vla.sim.record import trial
 
 
 def main() -> None:
@@ -72,7 +72,7 @@ def main() -> None:
         camera = load_camera(root, plan)
         camera.model.requires_grad_(False)
         restore(
-            source / "checkpoints/student.pt", origin["sha256"], camera, plan.sft.prompt
+            source / "checkpoints/student.pt", origin["sha256"], camera, plan.prompt
         )
         before = fingerprint(camera.model)
         metrics = {"parameters": before, "records": [], "excluded": 0}

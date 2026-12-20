@@ -1,0 +1,27 @@
+# Shared straight-road and parking tasks in CARLA. No policy is selected here.
+map_name = "Town03"
+dt = 0.1
+timeout = 30.0
+train_scenes = [0, 6, 46, 50, 56, 68]
+validation_scenes = [74, 76, 88, 14]
+
+[course]
+launch_mps = 4.5
+target_mps = 5.0
+max_speed_mps = 6.5
+max_mean_offset_m = 0.35
+min_passes = 3
+
+[[course.lessons]]
+horizon = 16
+min_distance_m = 4.0
+
+[[course.lessons]]
+horizon = 30
+min_distance_m = 7.0
+lead_m = 16
+
+[[course.lessons]]
+horizon = 30
+min_distance_m = 4.0
+lead_m = 13

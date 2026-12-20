@@ -7,16 +7,13 @@ import pytest
 from PIL import Image
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("peft")
 from transformers import GenerationConfig, Qwen2VLImageProcessor
 
 from rtra_vla.imitation.policy import Camera, Driver, QwenSampler
-from rtra_vla.rl.online import greedy_readout
-from rtra_vla.sft.model import action_losses
-from rtra_vla.sft.windows import Collator
 from rtra_vla.sim.interface import Observation
-from tests.qwen import tiny_model
-from tests.sim.test_online import Tokenizer
+from rtra_vla.vla.model import action_losses, controls
+from rtra_vla.vla.windows import Collator
+from tests.qwen import Tokenizer, tiny_model
 
 
 def camera_fixture() -> Camera:
@@ -26,7 +23,7 @@ def camera_fixture() -> Camera:
         image_processor=Qwen2VLImageProcessor(patch_size=2),
         image_token_id=60,
     )
-    return Camera(tiny_model(rank=0), Collator(proc, "drive", 4, 4), 2)
+    return Camera(tiny_model(), Collator(proc, "drive", 4, 4), 2)
 
 
 def observation(frame: int) -> Observation:
@@ -40,7 +37,7 @@ def test_native_replay() -> None:
     model = camera.model
     assert not any("lora_" in name for name, _ in model.named_parameters())
     with pytest.raises(ValueError):
-        Camera(tiny_model().requires_grad_(False), camera.collate, 2)
+        Camera(tiny_model().requires_grad_(True), camera.collate, 2)
     driver = Driver(camera, [True, False, False])
     with pytest.raises(RuntimeError):
         driver.confirm((0, 0, 1, 0))
@@ -58,11 +55,14 @@ def test_native_replay() -> None:
     assert second.window.actions[0].tolist() == pytest.approx(receipt)
     assert torch.equal(last.window.decisions[0], second.window.decisions[1])
     for step in driver.history:
-        readout = greedy_readout(model, camera.collate, step.window)
-        assert readout.tokens.shape == (10,)
-        assert torch.equal(readout.tokens, step.window.decisions[-1])
-        torch.testing.assert_close(step.hidden, readout.hidden)
-        assert step.proposal == pytest.approx(readout.action)
+        batch = camera.collate([step.window])
+        tokens, states = model.decode(model.prepare(batch), batch.readouts[-1:])
+        assert tokens.shape == (1, 1, 10)
+        assert torch.equal(tokens[0, 0], step.window.decisions[-1])
+        torch.testing.assert_close(step.hidden, states[0, 0])
+        assert step.proposal == pytest.approx(
+            controls(model.head(states))[0, 0].tolist()
+        )
     expected = model.head(torch.stack([d.hidden for d in driver.history]))
     second.window.actions[-1].fill_(0.75)
     for step in driver.history:

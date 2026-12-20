@@ -22,12 +22,12 @@ from rtra_vla.data.schema import Layout
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import save, write_text
 from rtra_vla.data.tokenization import REVISION
-from rtra_vla.planner.controls import TESLA, Controller, exclusive_pedals
-from rtra_vla.planner.course import ranking, syllabus
-from rtra_vla.planner.record import trial
-from rtra_vla.sft.experiment import load_model
-from rtra_vla.sft.windows import Collator
+from rtra_vla.expert.controls import TESLA, Controller, exclusive_pedals
+from rtra_vla.expert.course import ranking, syllabus
 from rtra_vla.sim.carla_world import CarlaWorld
+from rtra_vla.sim.record import trial
+from rtra_vla.vla.loader import load_model
+from rtra_vla.vla.windows import Collator
 
 from .approaches import assess_approaches, paired_replay
 from .config import Plan
@@ -185,7 +185,7 @@ def _train(
     if cfg.warm_start is not None:
         initial = initialize_student(camera, plan, directory.parent)
         save(directory / "summary" / "initialization.json", initial)
-        torch.save(action_state(camera, plan.sft.prompt), checkpoints / "initial.pt")
+        torch.save(action_state(camera, plan.prompt), checkpoints / "initial.pt")
     collector = camera
     if cfg.history_dropout:
         collector = replace(
@@ -237,9 +237,9 @@ def _train(
                 data,
                 budget,
                 rng,
-                plan.sft.clip_norm,
+                plan.schedule.clip_norm,
                 checkpoints / f"{name}.pt",
-                plan.sft.prompt,
+                plan.prompt,
                 pairs,
                 brake_weight=cfg.brake_weight,
             )
@@ -292,7 +292,7 @@ def _evaluate(
     scenes = plan.pilot.validation_scenes
     for name, stage in metrics["stages"].items():
         path = directory / "checkpoints" / f"{name}.pt"
-        restore(path, stage["fit"]["sha256"], camera, plan.sft.prompt)
+        restore(path, stage["fit"]["sha256"], camera, plan.prompt)
         evaluation = _evaluation_camera(camera, plan.schedule.seed)
         stage["matched"] = compare(
             replay_demonstrations(
@@ -319,7 +319,7 @@ def _evaluate(
         directory / "checkpoints" / "student.pt",
         metrics["sha256"],
         camera,
-        plan.sft.prompt,
+        plan.prompt,
     )
 
 
@@ -383,16 +383,17 @@ def _report(run_id: str, variant: str, metrics: dict, smoke: bool) -> str:
 def load_camera(root: Path, plan: Plan) -> Camera:
     """Construct the frozen camera. Training restores a pinned student before generating data."""
     torch.manual_seed(plan.schedule.seed)
-    model, collate = load_model(root / "models" / REVISION, plan.sft)
-    if plan.frame_question is not None or plan.schedule.plain_speed:
-        collate = Collator(
-            collate.processor,
-            plan.sft.prompt,
-            plan.sft.width,
-            plan.sft.height,
-            frame_question=plan.frame_question,
-            plain_speed=plan.schedule.plain_speed,
-        )
+    model, processor = load_model(root / "models" / REVISION, plan.model)
+    model.cuda()
+    model.base.requires_grad_(False)
+    collate = Collator(
+        processor,
+        plan.prompt,
+        plan.model.width,
+        plan.model.height,
+        frame_question=plan.frame_question,
+        plain_speed=plan.schedule.plain_speed,
+    )
     if plan.schedule.initial_logits is not None:
         initialize_output(model, plan.schedule.initial_logits)
     model.project.requires_grad_(False)
@@ -407,7 +408,7 @@ def load_camera(root: Path, plan: Plan) -> Camera:
     return Camera(
         model,
         collate,
-        plan.sft.frames,
+        plan.model.frames,
         actuator,
         decision_tokens=plan.schedule.decision_tokens,
         sampler=sampler,
@@ -426,7 +427,7 @@ def open_course(
     teacher = root / cfg.teacher
     if sha256(teacher) != cfg.teacher_sha256:
         raise ValueError("Expert checksum mismatch")
-    size = (plan.sft.width, plan.sft.height)
+    size = (plan.model.width, plan.model.height)
     with CarlaWorld(port, pilot.dt, size, pilot.timeout) as world:
         train = world.straight_roads(pilot.train_scenes)
         held = world.straight_roads(pilot.validation_scenes)

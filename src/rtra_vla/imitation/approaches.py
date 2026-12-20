@@ -18,7 +18,7 @@ import torch
 from rtra_vla.data.schema import Action
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import read
-from rtra_vla.planner.course import Exercise, drive
+from rtra_vla.expert.course import Exercise, drive
 from rtra_vla.sim.interface import Observation
 
 from .episodes import (

@@ -1,15 +1,18 @@
 # RTRA-VLA
 
-## 驾驶模型主线
+## 模型和实验
 
-当前使用 [101 冻结 Qwen 的动作模仿](experiments/101-frozen-driving/README.md#h32-决策提示下的动作头联合适配)。每步输入前视 RGB、带符号车速和最多 7 步历史。Qwen3-VL-2B-Instruct 生成 32 个 token 后，动作头读取最后一个隐藏状态，预测转向、油门、制动和倒挡。下一步的历史使用 CARLA 实际执行的动作。
+[Expert](src/rtra_vla/expert/) 读取 CARLA 特权状态生成示范。[RTRA-VLA](src/rtra_vla/vla/) 读取前视 RGB、车速和历史，用 Qwen3-VL 生成文字，并从最后一个决策 token 的隐藏状态预测转向、油门、制动、倒挡。动作编码器将实际执行的控制写回历史。[仿真接口和评分](src/rtra_vla/sim/)由两者共用。
 
-- [模型定义](src/rtra_vla/sft/model.py)包含动作解码器（2048 → 1024 → 4）、动作编码器（4 → 256 → 2048）和动作类型向量。101 冻结 Qwen，不加载 LoRA。
-- [决策与回执](src/rtra_vla/imitation/policy.py)负责滚动窗口，[模仿学习](src/rtra_vla/imitation/training.py)负责联合训练动作接口。[006 专家](experiments/006-planner/README.md)提供示范和监督。自主评测时，学生从相机和车速获取当前观测。
-- 训练入口为 [scripts/imitate.py](scripts/imitate.py)。复现当前方案需显式指定 `--variant focused --config experiments/101-frozen-driving/decision_training.toml`，并按实验说明提供示范运行、起始权重和 CARLA 端口。原来的 10 token 配置仍可复现。
-- [评测回放与模型架构](https://ton198.github.io/rtra-vla-evaluation/#architecture)使用已录制的仿真数据。[离线报告生成说明](experiments/101-frozen-driving/README.md#决策提示评测网页和视频)列出依赖和命令。
+| 任务 | 入口 | 配置与记录 |
+| --- | --- | --- |
+| 训练和校准专家 | [train_expert.py](scripts/train_expert.py) | [专家配置](configs/expert/) · [006 运行记录](experiments/006-planner/README.md) |
+| 冻结 Qwen，训练动作接口 | [imitate.py](scripts/imitate.py) | [101 配置和结果](experiments/101-frozen-driving/README.md#h32-决策提示下的动作头联合适配) |
+| 查看已录制的评测 | [模型架构与回放](https://ton198.github.io/rtra-vla-evaluation/#architecture) | [离线报告生成说明](experiments/101-frozen-driving/README.md#决策提示评测网页和视频) |
 
-同一套 VLA 还保留 [002 监督微调](experiments/002-sft/README.md)、[003 离线强化学习](experiments/003-continuous-rl/README.md)、[004 闭环训练](experiments/004-closed-loop/README.md)和 [005 课程学习](experiments/005-curriculum/README.md)。101 复用其中的结构配置、窗口和 CARLA 课程。
+[101](experiments/101-frozen-driving/) 是一种训练方案。共享[模型定义](src/rtra_vla/vla/model.py)保留传入主干的梯度设置。[模仿学习入口](src/rtra_vla/imitation/experiment.py)冻结 Qwen，使用[训练模块](src/rtra_vla/imitation/training.py)更新动作解码器、回执编码器和动作类型向量。当前 h32 对照每步采样 32 个 token，使用最近 8 帧。复现时显式传入 `--variant focused --config experiments/101-frozen-driving/decision_training.toml`。命令行默认配置仍支持最初的 10 token 实验。
+
+[模型尺寸](configs/vla.toml)和[道路课程](configs/course.toml)均可独立读取。训练仍需指定 Qwen 官方快照、专家权重和 CARLA。续训还需要对应的示范和起始检查点。历史运行 ID 和归档路径保持不变。需要复现已移除的 001–005 实验时，使用 Git 提交 `aa27a1c` 及其锁文件。
 
 在 Linux x86_64 上运行训练和仿真相关测试：
 
@@ -18,13 +21,15 @@ uv sync --locked --python 3.11 --group train --group sim
 .venv/bin/python -m pytest -q
 ```
 
-## 数据管线
+## 可选的 Bench2Drive 数据管线
+
+101 的示范来自 CARLA，无需准备下面的离线标注。
 
 从固定版本的 Bench2Drive Mini 和 Base 获取原始记录，配对专家动作，交由独立 Codex 子代理标注，再导出完整片段。数据模块只做离线生产和质量检查。训练模块负责动作归一化、历史窗口和离线验证。
 
-**当前生产版本为强化意图版。** 统一使用 [label-driving-clips](.agents/skills/label-driving-clips/SKILL.md) 的英文提示词。Mini 选用运行 `20261217T022017Z-ac00f61` 的 10 段、2,285 帧。此前两版四维标注只用于对照，不能叠加计数。三版比较与局限见[实验记录](experiments/001-data-pipeline/README.md)。
+**当前生产版本为强化意图版。** 统一使用 [label-driving-clips](.agents/skills/label-driving-clips/SKILL.md) 的英文提示词。Mini 选用运行 `20261217T022017Z-ac00f61` 的 10 段、2,285 帧。此前两版四维标注只用于对照，不能叠加计数。历史对照记录见提交 `aa27a1c`。
 
-## 本地环境
+### 本地环境
 
 使用 Linux、Git、curl、uv、sha256sum，在仓库根目录运行。默认持久化目录与仓库平级，路径为 `../rtra-vla-artifacts`，可用 `RTRA_HOME` 指向其他工作树外目录。只需 CPU。正式运行前确认使用已提交的代码。
 
@@ -35,7 +40,7 @@ uv run --locked python -c 'import rtra_vla; print(rtra_vla.__file__)'
 uv run --locked scripts/base_batches.py
 ```
 
-## Base 标注交接
+### Base 标注交接
 
 目标是覆盖 [官方 Base 清单](https://raw.githubusercontent.com/Thinklab-SJTU/Bench2Drive/0.0.4/docs/bench2drive_base_1000.json) 的 1,000 段。10 段已与 Mini 按名称、SHA256 和字节数核对，沿用上述强化意图版。其余 990 段按场景分散到 33 批，每批 30 段，批号从 1 开始。新增压缩包合计约 332 GB，按批下载并检查剩余磁盘。每批单独发布，最终清点时取选定 Mini 和每批一个有效版本，按 clip_id 去重，记录隔离段。不要将整个 datasets 目录直接拼接。
 
@@ -54,7 +59,7 @@ uv run --locked scripts/prepare_annotation.py "$RUN_ID"
 
 批号写入 `summary/run.json` 和逐段清单。预处理完成后检查 `prepared.jsonl` 与 `rejected.jsonl`。由主代理按下文分发、审查、导出和校验。Base 每批首个合格片段先独立验收，再继续剩余片段。中断时保留已标注内容，下一次会话可据批号和运行 ID 定位。只有预处理已完成的运行才能从标注阶段恢复。
 
-## 单独复现 Mini
+### 单独复现 Mini
 
 省略 `--base-batch` 保留 Mini 行为，首次需约 2.81 GB 的压缩包和 tokenizer。已完成 Mini 的 Base 生产无需重跑这一节。
 
@@ -68,7 +73,7 @@ uv run --locked scripts/prepare_annotation.py "$RUN_ID"
 
 下载会校验已有文件，对未完成的 `.part` 续传。遇到哈希错误时保留原件，先将损坏文件移出下载目录再重跑。准备阶段逐段独立验证，运行 ID 同时作为数据版本，禁止重用。检查 `$RTRA_HOME/processed/bench2drive/$RUN_ID/` 下的 `manifest.jsonl`、`prepared.jsonl` 和 `rejected.jsonl`。时长按配对帧数除以配置采样率估算。保留包括停车附近小负值在内的原始有限车速。
 
-## 标注与恢复
+### 标注与恢复
 
 在本地 Codex 会话中使用 [label-driving-clips](.agents/skills/label-driving-clips/SKILL.md)，给主代理上一步的运行 ID。每个合格片段由一个独立视觉子代理完成，先验收 prepared.jsonl 中的首段（Mini 为 HardBreakRoute），其余最多三段并行。Python 只管理任务和计数。每个子代理按顺序看完整联系表、控制表，再逐批复看和标注。需要时从 task.json 的 images 根目录加载原图。方案 A 允许教师看当前专家动作来选择关注的问题。强化意图的版本要求尽早明确有依据的驾驶意图，意图改变时在当帧更新，稳定时允许隐含延续。提交前连读相邻片段检查意图和语法。禁止复述当前控制指令或提前引用后续证据。
 
@@ -90,7 +95,7 @@ uv run scripts/export_dataset.py "$RUN_ID" --audit "$CLIP"
 
 若本地有对应子代理的已结束会话日志，主代理在发布前按子代理和任务的实际对应关系运行 `uv run scripts/record_usage.py "$RUN_ID" "$CLIP" "$SESSION_JSONL"`。只保存最后一条累计输入、缓存命中、输出和总量，不复制会话内容。没有可用统计时省略此步。
 
-## 发布与训练接口
+### 发布与训练接口
 
 ```bash
 uv run --locked scripts/export_dataset.py "$RUN_ID"
@@ -114,9 +119,9 @@ for clip in read(dataset / "accepted.jsonl"):
 
 CPU 数组按 T 帧排列。图像路径和车速分别为 [T] 字符串及 float32，专家索引为 [T] int64，决策 ID 为 [T, 10] int64，原始 [steer, throttle, brake, reverse] 为 [T, 4] float32。使用已保存的 ID。训练时每帧依次写入图像和速度、十个决策 token、一个专家动作嵌入。当前动作和索引都不能作为当前观测。以同帧 expert_assessment 的 arr_0[-1] 为准。固定 [TCP 表](https://github.com/Thinklab-SJTU/Bench2DriveZoo/blob/8a08b07883f10b7d83f6bf5dd475bda91a91c50a/tools/gen_tcp_data.py#L67-L110) 中索引 30 至 38 的 reverse 为 1，其余为 0。该字段表示请求倒挡，不能从速度符号反推。前三维做连续监督，第四维做二分类监督。
 
-旧三维数据可在提交 `3d759d7` 复现。四维管线要求新建数据版本，按原始专家索引重新解码，不在旧向量上盲目补零。历史迁移仅适用于旧 Mini 对照，禁止用它生成强化意图标签。仅对原始图片、帧号、车速、专家索引和前三维均相同且第四维全为 0 的旧片段，允许在新任务尚未标注时运行 `uv run experiments/001-data-pipeline/reuse_labels.py OLD_RUN_ID NEW_RUN_ID`。新导出的 manifest 含每段标签来源，metrics.json 的 current_run 单列本次新标注用量。
+离线标注使用固定的 10 token 预算。101 的生成长度由自身训练配置决定。
 
-## 数据管线验证
+### 数据管线验证
 
 ```bash
 uv run ruff check src scripts tests

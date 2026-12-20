@@ -17,7 +17,7 @@ from rtra_vla.imitation.episodes import collect, compare
 from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import load_camera, open_course
 from rtra_vla.imitation.training import fingerprint, restore
-from rtra_vla.planner.record import trial
+from rtra_vla.sim.record import trial
 
 
 def _report(run_id: str, metrics: dict) -> str:
@@ -81,7 +81,7 @@ def main() -> None:
     with trial(root, topic, args.run_id, cfg, seed) as directory:
         camera = load_camera(root, plan)
         camera.model.requires_grad_(False)
-        restore(source / "checkpoints/joint.pt", fit["sha256"], camera, plan.sft.prompt)
+        restore(source / "checkpoints/joint.pt", fit["sha256"], camera, plan.prompt)
         metrics = {"parameters": fit["parameters"], "collections": {}, "excluded": 0}
         summary = directory / "summary"
         with open_course(root, plan, args.port, directory, camera) as room:

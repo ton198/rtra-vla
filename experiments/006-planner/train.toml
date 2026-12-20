@@ -1,8 +1,0 @@
-# Two vehicle dynamics models share one actuator pair. Use the 005 course unchanged.
-seed = 42
-trials_per_car = 160
-updates = 600
-batch = 384
-horizon = 32
-snapshots = 6
-curriculum = "experiments/005-curriculum/train.toml"

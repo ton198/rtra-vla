@@ -15,8 +15,8 @@ import torch
 
 from rtra_vla.data.schema import Layout
 from rtra_vla.data.storage import read, save, write_text
-from rtra_vla.planner.course import syllabus
-from rtra_vla.planner.record import trial
+from rtra_vla.expert.course import syllabus
+from rtra_vla.sim.record import trial
 
 from .episodes import compare, replay_demonstrations
 from .evaluation import evaluation_plan
@@ -163,7 +163,7 @@ def evaluate_history(
             return samples
 
         checkpoints = source / "checkpoints"
-        restore(checkpoints / "student.pt", origin["sha256"], camera, plan.sft.prompt)
+        restore(checkpoints / "student.pt", origin["sha256"], camera, plan.prompt)
         selected = fingerprint(camera.model)
         full = measure("full", camera)
         previous = source / "artifacts" / f"teacher-test-{origin['selected']}"
@@ -197,7 +197,7 @@ def evaluate_history(
             checkpoints / f"{reference}.pt",
             origin[f"{reference}_sha256"],
             camera,
-            plan.sft.prompt,
+            plan.prompt,
         )
         camera.model.head.load_state_dict(head)
         initial = expected["stages"][reference]["fit"]["initial_parameters"]

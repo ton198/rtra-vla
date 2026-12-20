@@ -1,13 +1,13 @@
-"""In-memory multimodal model and padded window examples shared by SFT and RL tests."""
+"""In-memory multimodal model and camera fixtures shared by VLA and imitation tests."""
 
 import torch
 from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
 
-from rtra_vla.sft.model import DrivingModel
-from rtra_vla.sft.windows import Batch
+from rtra_vla.vla.model import DrivingModel
+from rtra_vla.vla.windows import Batch
 
 
-def tiny_model(rank: int = 4) -> DrivingModel:
+def tiny_model() -> DrivingModel:
     """Exercise native multimodal positions and DeepStack with a tiny vocabulary."""
     torch.manual_seed(5)
     cfg = Qwen3VLConfig(
@@ -43,7 +43,10 @@ def tiny_model(rank: int = 4) -> DrivingModel:
         vision_end_token_id=63,
     )
     return DrivingModel(
-        Qwen3VLForConditionalGeneration(cfg), rank, 8, 16, 8, [0, 60, 61, 62, 63]
+        Qwen3VLForConditionalGeneration(cfg).requires_grad_(False),
+        16,
+        8,
+        [0, 60, 61, 62, 63],
     )
 
 
@@ -61,5 +64,18 @@ def sample() -> Batch:
         [14, 29],
         torch.tensor([[True, True], [True, False]]),
         torch.tensor([[[0.0, 1, 0, 0], [0, 0, 1, 0]], [[0, 1, 0, 1], [0, 0, 0, 0]]]),
-        [],
     )
+
+
+class Tokenizer:
+    """Minimal native image formatting for the tiny model."""
+
+    pad_token_id = 0
+
+    def encode(self, text: str, add_special_tokens: bool) -> list[int]:
+        """Identify real image boundaries while keeping fixed-width speed fields."""
+        if "<|vision_start|>" in text:
+            return [62]
+        if "<|vision_end|>" in text:
+            return [63]
+        return [1]
