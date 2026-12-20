@@ -1,7 +1,7 @@
 """Fit the two native action MLPs with same-state expert labels.
 
 Generation and expert collection live outside this module. Only decoder warmup
-can reuse h10 directly. Joint updates replay the recorded token and action history.
+can reuse hK directly. Joint updates replay the recorded token and action history.
 An optional matched batch contrasts two real drives with the same command prefix.
 """
 
@@ -19,7 +19,7 @@ from torch import Tensor, nn
 
 from rtra_vla.data.schema import Action
 from rtra_vla.data.sources import sha256
-from rtra_vla.data.tokenization import REVISION
+from rtra_vla.data.tokenization import BUDGET, REVISION
 from rtra_vla.sft.evaluation import action_metrics
 from rtra_vla.sft.model import DrivingModel, action_losses, controls
 
@@ -156,6 +156,20 @@ def fingerprint(model: DrivingModel) -> dict[str, str]:
     return {key: val.hexdigest() for key, val in sums.items()}
 
 
+def action_state(camera: Camera, prompt: str) -> dict:
+    """Capture both action interfaces and the exact camera contract for torch.save."""
+    return {
+        "weights": weights(camera.model),
+        "revision": REVISION,
+        "prompt": prompt,
+        "frame_question": camera.collate.frame_question,
+        "decision_tokens": camera.decision_tokens,
+        "frames": camera.frames,
+        "size": camera.collate.size,
+        "fingerprint": fingerprint(camera.model),
+    }
+
+
 def restore(path: Path, checksum: str, camera: Camera, prompt: str) -> None:
     """Restore the saved MLPs strictly against their model revision, prompt and hash."""
     if sha256(path) != checksum:
@@ -168,6 +182,9 @@ def restore(path: Path, checksum: str, camera: Camera, prompt: str) -> None:
         camera.collate.size,
     ):
         raise ValueError(f"Expected an identical frozen camera at {path}")
+    # Legacy checkpoints predate variable widths and always read h10.
+    if state.get("decision_tokens", BUDGET) != camera.decision_tokens:
+        raise ValueError(f"Decision width mismatch at {path}")
     # Older runs had no per-frame question.
     if state.get("frame_question") != camera.collate.frame_question:
         raise ValueError(f"Frame question mismatch at {path}")
@@ -302,14 +319,8 @@ def fit(
     )
     torch.save(
         {
-            "weights": weights(model),
+            **action_state(camera, prompt),
             "optimizer": optimizer.state_dict(),
-            "revision": REVISION,
-            "prompt": prompt,
-            "frame_question": camera.collate.frame_question,
-            "frames": camera.frames,
-            "size": camera.collate.size,
-            "fingerprint": after,
             "rng": rng.bit_generator.state,
         },
         checkpoint,

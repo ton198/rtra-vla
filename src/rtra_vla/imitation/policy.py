@@ -68,7 +68,7 @@ class Camera:
     frames: int
     actuator: Callable[[Action], Action] | None = None
     history_text: bool = True  # False is an inference-only control.
-    decision_tokens: int = BUDGET  # Nonstandard widths are inference only.
+    decision_tokens: int = BUDGET
 
     def __post_init__(self) -> None:
         """Reject active adapters or an unfrozen backbone before any caching."""
@@ -155,10 +155,14 @@ class Camera:
         """Return [B,4] logits, passing gradients through Qwen to prior receipts only.
 
         Replay discrete tokens generated during collection. Never differentiate
-        through argmax, reuse a detached h10, or supply today's expert as a prompt.
+        through argmax, reuse a detached hK, or supply today's expert as a prompt.
         """
-        if not self.history_text or self.decision_tokens != BUDGET:
-            raise ValueError("Changing history text or token budget is inference only")
+        if not self.history_text:
+            raise ValueError("Removing history text is inference only")
+        if not decisions or any(
+            d.window.decisions.size(-1) != self.decision_tokens for d in decisions
+        ):
+            raise ValueError("Decision width does not match the training camera")
         batch, layers = self._inputs(
             [d.window for d in decisions], [im for d in decisions for im in d.images]
         )

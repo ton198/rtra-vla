@@ -51,6 +51,7 @@ def evaluation_plan(path: Path, source: Path, smoke: bool) -> tuple[Plan, dict]:
     selected = metrics["selected"]
     if metrics["sha256"] != metrics["stages"][selected]["fit"]["sha256"]:
         raise ValueError("The selected checkpoint differs from its training stage")
+    reference = plan.pre_joint_stage
     return plan, {
         "run_id": source.name,
         "git_sha": info["git_sha"],
@@ -58,7 +59,7 @@ def evaluation_plan(path: Path, source: Path, smoke: bool) -> tuple[Plan, dict]:
         "selected": selected,
         "demonstrations": cfg["demonstrations"],
         "sha256": metrics["sha256"],
-        "decoder_sha256": metrics["stages"]["decoder"]["fit"]["sha256"],
+        f"{reference}_sha256": metrics["stages"][reference]["fit"]["sha256"],
     }
 
 
@@ -69,7 +70,7 @@ def _report(run_id: str, metrics: dict) -> str:
         "",
         "Fixed checkpoints. No teacher takeover and no model update.",
         "Unchanged control values and net pedal requests are evaluated on separate resets.",
-        "The decoder check uses training roads. Only the locked student has held-out results.",
+        "The pre-joint check uses training roads. Only the locked student has held-out results.",
         "",
         "| Checkpoint | Split | Actuation | Successes | Contacts | Departures | Both pedals |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: |",
@@ -101,7 +102,7 @@ def evaluate_actuation(
     port: int,
     smoke: bool,
 ) -> None:
-    """Replay the warmup on selection roads and the locked student on held-out roads."""
+    """Replay the pre-joint weights on selection roads and the locked student on held-out roads."""
     topic = config.resolve().parent.name
     source = root / "runs" / topic / Layout(root, source_id).version
     plan, origin = evaluation_plan(config, source, smoke)
@@ -114,12 +115,13 @@ def evaluate_actuation(
         "port": port,
         "modes": ["raw", "net"],
     }
+    reference = plan.pre_joint_stage
     checks = [
         (
-            "decoder",
+            reference,
             "train",
             plan.pilot.train_scenes[: cfg.selection_roads],
-            origin["decoder_sha256"],
+            origin[f"{reference}_sha256"],
         ),
         ("student", "held_out", plan.pilot.validation_scenes, origin["sha256"]),
     ]

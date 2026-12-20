@@ -17,7 +17,7 @@ from rtra_vla.data.schema import Layout, home
 from rtra_vla.data.sources import sha256
 from rtra_vla.data.storage import read, save, write_text
 from rtra_vla.data.tokenization import BUDGET
-from rtra_vla.imitation.config import Plan
+from rtra_vla.imitation.config import Plan, decision_prompt
 from rtra_vla.imitation.episodes import (
     Recording,
     compare,
@@ -40,14 +40,6 @@ CLIPS = tuple(
     for lesson in ("straight", "stop-13", "stop-16")
     for scene in (0, 6)
 )
-
-
-def _prompt(text: str, width: int) -> str:
-    """Change only the exact length in the example-free instruction."""
-    rule = f"Use exactly {BUDGET} English tokens."
-    if text.count(rule) != 1:
-        raise ValueError("Expected a unique length instruction")
-    return text.replace(rule, f"Use exactly {width} English tokens.")
 
 
 class Readouts:
@@ -180,7 +172,7 @@ def _sweep(camera: Camera, plan: Plan, clips: list[Recording], path: Path) -> di
     for width in WIDTHS:
         collate = Collator(
             camera.collate.processor,
-            _prompt(plan.sft.prompt, width),
+            decision_prompt(plan.sft.prompt, width),
             plan.sft.width,
             plan.sft.height,
             frame_question=plan.frame_question,
@@ -277,7 +269,7 @@ def main() -> None:
         "history_text": [True, False],
         "cameras": [
             candidate.camera()
-            | {"budget": k, "prompt": _prompt(candidate.sft.prompt, k)}
+            | {"budget": k, "prompt": decision_prompt(candidate.sft.prompt, k)}
             for k in WIDTHS
         ],
     }

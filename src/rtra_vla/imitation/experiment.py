@@ -11,7 +11,7 @@ import os
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +35,9 @@ from .episodes import Circuit, autonomous, collect, compare, replay_demonstratio
 from .policy import Camera
 from .training import (
     MatchedPairs,
+    action_state,
     deterministic_kernels,
+    fingerprint,
     fit,
     initialize_output,
     restore,
@@ -83,6 +85,72 @@ def _paired_source(path: Path, plan: Plan, demonstrations: dict) -> dict:
     }
 
 
+def initialize_student(camera: Camera, plan: Plan, runs: Path) -> dict:
+    """Load a pinned student under its original input contract before the first decision.
+
+    Only instructions and decision width may change. A smoke test can use a
+    shortened course, but a real run must match the original simulation split.
+    The returned provenance identifies the two MLPs before any optimizer step.
+    """
+    start = plan.schedule.warm_start
+    if start is None:
+        raise ValueError("Expected a pinned student")
+    source = runs / start.run_id
+    summary = source / "summary"
+    info = json.loads((summary / "run.json").read_text())
+    cfg = json.loads((summary / "config.json").read_text())
+    metrics = json.loads((summary / "metrics.json").read_text())
+    if (
+        info["status"] != "success"
+        or info["run_id"] != source.name
+        or "demonstrations" not in cfg
+    ):
+        raise ValueError(f"Need a completed student at {source}")
+    selected = metrics["selected"]
+    fit_info = metrics["stages"][selected]["fit"]
+    if metrics["sha256"] != start.sha256 or fit_info["sha256"] != start.sha256:
+        raise ValueError(f"Unpinned selection at {source}")
+    if not plan.smoke and cfg["simulation"] != plan.simulation():
+        raise ValueError("Training and validation roads must match the source")
+    old = cfg["camera"]
+    mutable = {"prompt", "frame_question", "budget"}
+    if {k: v for k, v in old.items() if k not in mutable} != {
+        k: v for k, v in plan.camera().items() if k not in mutable
+    }:
+        raise ValueError("Incompatible camera architecture")
+    original = replace(
+        camera,
+        decision_tokens=old["budget"],
+        collate=Collator(
+            camera.collate.processor,
+            old["prompt"],
+            *camera.collate.size,
+            frame_question=old.get("frame_question"),
+        ),
+    )
+    restore(source / "checkpoints/student.pt", start.sha256, original, old["prompt"])
+    before = fingerprint(camera.model)
+    if before != fit_info["parameters"]:
+        raise ValueError("Selected action parameters do not match the recorded stage")
+    logger.info(
+        "Loaded %s %s %s before generation. Encoder %s decoder %s",
+        source.name,
+        selected,
+        start.sha256,
+        before["encoder"],
+        before["decoder"],
+    )
+    return {
+        "run_id": source.name,
+        "git_sha": info["git_sha"],
+        "selected": selected,
+        "sha256": start.sha256,
+        "parameters": before,
+        "camera": old,
+        "optimizer": "fresh AdamW",
+    }
+
+
 def _train(
     plan: Plan,
     room: Circuit,
@@ -91,22 +159,31 @@ def _train(
     directory: Path,
     approaches: Path | None,
 ) -> dict:
-    """Warm up, train through action history, then aggregate labels from visited states."""
+    """Start from a verified student or warm up the decoder, then jointly fit and collect."""
     cfg = plan.schedule
     scenes = plan.pilot.train_scenes
     outputs = directory / "artifacts"
     checkpoints = directory / "checkpoints"
+    initial = None
+    if cfg.warm_start is not None:
+        initial = initialize_student(camera, plan, directory.parent)
+        save(directory / "summary" / "initialization.json", initial)
+        torch.save(action_state(camera, plan.sft.prompt), checkpoints / "initial.pt")
     data = replay_demonstrations(
         camera, demos, "train", scenes, room.exercises, outputs / "teacher-train"
     )
     stages = {}
     rng = np.random.default_rng(cfg.seed)
-    schedule = [("decoder", cfg.warmup, None), ("joint", cfg.joint, None)]
+    schedule = [("joint", cfg.joint, None)]
+    if initial is None:
+        schedule.insert(0, ("decoder", cfg.warmup, None))
     schedule.extend(
         (f"online-{i}", cfg.aggregate, p)
         for i, p in enumerate(cfg.teacher_probability, 1)
     )
     metrics = {"initial": compare(data), "stages": stages, "excluded": 0}
+    if initial is not None:
+        metrics["initialization"] = initial
     pairs = None
     if approaches is not None and cfg.pair_weight is not None:
         replay = paired_replay(
@@ -114,7 +191,9 @@ def _train(
         )
         pairs = MatchedPairs(replay.examples, cfg.pair_weight)
         metrics["paired_initial"] = replay.scores
-    for index, (name, budget, probability) in enumerate(schedule):
+    for index, (name, budget, probability) in enumerate(
+        schedule, start=int(initial is not None)
+    ):
         stage = {"teacher_probability": probability}
         if probability is not None:
             results, samples = collect(
@@ -138,6 +217,12 @@ def _train(
                 plan.sft.prompt,
                 pairs,
             )
+        if (
+            initial is not None
+            and name == "joint"
+            and stage["fit"]["initial_parameters"] != initial["parameters"]
+        ):
+            raise RuntimeError("Warm start changed before the first optimizer step")
         stage["selection"] = autonomous(
             room,
             camera,
@@ -152,6 +237,16 @@ def _train(
     best = max(stages, key=lambda name: stages[name]["rank"])
     selected = checkpoints / "student.pt"
     shutil.copyfile(checkpoints / f"{best}.pt", selected)
+    # Compare the unmodified source on held-out roads only after locking a trained stage.
+    if initial is not None:
+        stages["initial"] = {
+            "fit": {
+                "sha256": sha256(checkpoints / "initial.pt"),
+                "initial_parameters": initial["parameters"],
+                "parameters": initial["parameters"],
+                "updates": 0,
+            }
+        }
     metrics.update(selected=best, sha256=sha256(selected))
     logger.info("Locked %s before all held-out comparisons", best)
     save(directory / "summary" / "metrics.json", metrics)
@@ -259,7 +354,7 @@ def _report(run_id: str, variant: str, metrics: dict, smoke: bool) -> str:
 
 
 def load_camera(root: Path, plan: Plan) -> Camera:
-    """Load the pinned native weights and seeded action MLPs in decoder-only mode."""
+    """Construct the frozen camera. Training restores a pinned student before generating data."""
     torch.manual_seed(plan.schedule.seed)
     model, collate = load_model(root / "models" / REVISION, plan.sft)
     if plan.frame_question is not None:
@@ -275,7 +370,13 @@ def load_camera(root: Path, plan: Plan) -> Camera:
     model.project.requires_grad_(False)
     model.action_type.requires_grad_(False)
     actuator = exclusive_pedals if plan.schedule.actuation == "net" else None
-    return Camera(model, collate, plan.sft.frames, actuator)
+    return Camera(
+        model,
+        collate,
+        plan.sft.frames,
+        actuator,
+        decision_tokens=plan.schedule.decision_tokens,
+    )
 
 
 @contextmanager

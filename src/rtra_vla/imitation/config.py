@@ -3,6 +3,7 @@
 The original SFT data releases, adapter ranks, RL actor and optimizer are unused.
 """
 
+import re
 import tomllib
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -34,6 +35,33 @@ class Focus:
 
 
 @dataclass(frozen=True)
+class WarmStart:
+    """Pin the selected action weights to one completed student run."""
+
+    run_id: str
+    sha256: str
+
+    def __post_init__(self) -> None:
+        """Require a single run ID and an exact checksum before loading weights."""
+        if not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]*", self.run_id
+        ) or not re.fullmatch(r"[0-9a-f]{64}", self.sha256):
+            raise ValueError("Need a run ID and a pinned checkpoint SHA-256")
+
+
+def decision_prompt(text: str, width: int) -> str:
+    """Change only the explicit token count for a variable-width driving instruction."""
+    if type(width) is not int or width < 1:
+        raise ValueError("Expected a positive decision width")
+    if width == BUDGET:
+        return text
+    rule = f"Use exactly {BUDGET} English tokens."
+    if text.count(rule) != 1:
+        raise ValueError("Expected a unique length instruction")
+    return text.replace(rule, f"Use exactly {width} English tokens.")
+
+
+@dataclass(frozen=True)
 class Schedule:
     """Keep teacher, split and training budgets identical across the paired prompts."""
 
@@ -54,6 +82,8 @@ class Schedule:
     focus: Focus | None = None
     pair_weight: float | None = None
     deterministic_updates: bool = False
+    decision_tokens: int = BUDGET
+    warm_start: WarmStart | None = None
 
     def __post_init__(self) -> None:
         """Enforce the frozen encoder warmup and a final autonomous aggregation round."""
@@ -117,12 +147,16 @@ class Plan:
 
     @classmethod
     def load(cls, path: Path, variant: str, smoke: bool) -> "Plan":
-        """Take the camera/MLP sizes and course only, dropping all parent weights."""
+        """Resolve the course and prompt without loading any model parameters."""
         fields = _schedule_fields(path)
         for key in ("warmup", "joint", "aggregate"):
             fields[key] = Budget(**fields[key])
         if "focus" in fields:
             fields["focus"] = Focus(**fields["focus"])
+        if "warm_start" in fields:
+            fields["warm_start"] = WarmStart(**fields["warm_start"])
+            # Never apply an inherited constant-logit initialization after loading weights.
+            fields["initial_logits"] = None
         cfg = Schedule(**fields)
         sft = Config.load(Path(cfg.architecture))
         pilot = Pilot.load(Path(cfg.pilot))
@@ -144,6 +178,8 @@ class Plan:
             prompt = (path.parent / variant_file).read_text().strip()
         if not prompt:
             raise ValueError("Expected a nonempty driving prompt")
+        if variant != "demonstrate":
+            prompt = decision_prompt(prompt, cfg.decision_tokens)
         sft = replace(sft, rank=0, alpha=0, prompt=prompt)
         if smoke:
             cfg = replace(
@@ -163,6 +199,11 @@ class Plan:
                 course=replace(pilot.course, lessons=lessons, min_passes=1),
             )
         return cls(cfg, sft, pilot, smoke, question)
+
+    @property
+    def pre_joint_stage(self) -> str:
+        """Locate the initial encoder for diagnostics with or without decoder warmup."""
+        return "initial" if self.schedule.warm_start is not None else "decoder"
 
     def simulation(self) -> dict:
         """Return all inputs that must match before reusing an RGB demonstration set."""
@@ -186,7 +227,7 @@ class Plan:
         return {
             "model": MODEL,
             "revision": REVISION,
-            "budget": BUDGET,
+            "budget": self.schedule.decision_tokens,
             "frames": self.sft.frames,
             "head_width": self.sft.head_width,
             "embedding_width": self.sft.embedding_width,

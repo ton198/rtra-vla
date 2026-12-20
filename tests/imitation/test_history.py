@@ -83,7 +83,7 @@ def test_compare_history(tmp_path: Path) -> None:
 
 
 def test_decision_width() -> None:
-    """Long decoding retains the native prefix and cannot leak into training."""
+    """Long decoding retains the native prefix and replay rejects mismatched widths."""
     camera = camera_fixture()
     with pytest.raises(ValueError, match="positive"):
         replace(camera, decision_tokens=0)
@@ -93,5 +93,11 @@ def test_decision_width() -> None:
     assert torch.equal(first.window.decisions, extended.window.decisions[:, :10])
     with pytest.raises(ValueError, match="consistent"):
         long.decide([[first]], [observation(2)])
-    with pytest.raises(ValueError, match="inference only"):
-        long.replay([extended])
+    with pytest.raises(ValueError, match="width"):
+        long.replay([first])
+    torch.testing.assert_close(
+        long.replay([extended])[0],
+        long.model.head(extended.hidden),
+        atol=1e-5,
+        rtol=1e-4,
+    )

@@ -672,3 +672,18 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/token_replay.py "
 - 结果只反映旧权重在两条训练路上的同帧误差。不能据此判断真实闭环收益，或认为文字预测能力已有改善。这六组中最好的末位误差仍高于原始聚焦提示在同一批录像上的单段回放结果 0.03424（上文 `20261219T215607Z-f7fb408-s42-anticipate`）。后者的批次不同，仅作参考。本次未替换默认预算或检查点。
 
 本地对照目录为 `$RTRA_HOME/reports/20261220T034159Z-9b707f5-s42-observations/`。用 `qwen-replay.html` 查看原始画面、两轮回答与动作，`paired.csv` 为 912 行逐帧对照，`comparison.json` 汇总各组指标。在本次运行目录中用 `"$PYTHON" "$REPORT/compare.py" "$OUT"` 再用 `"$PYTHON" "$REPORT/paired_view.py" "$OUT"` 可重新生成对照。这里 `REPORT` 为对照目录，`OUT` 为独立输出目录，两轮记录及专家录像均需保留。
+
+## 从现有动作权重联合续训 h32
+
+`continuation.toml` 继承上一轮仅输入画面和有符号车速的提示，保留历史文字和已执行动作。冻结 Qwen3-VL，以第 32 个生成 token 的隐状态读出动作。启动前校验 `20261219T052218Z-1e986a0-s42-steadyFocus` 选定的 online-2 文件、原相机契约及两侧参数指纹，在第一轮生成前加载全部动作参数。跳过末层初始化和单独的 Decoder 预热，新建 AdamW。正式训练按联合拟合、35% 专家介入、零专家介入三个阶段更新 128、200、200 步。小样本验证将每阶段缩短至 2 步。
+
+在 Town03 渲染服务已启动、`PORT` 为其 RPC 端口时运行以下命令。小样本将后缀换成 `joint32Check`，演示 ID 换成 `20261219T044504Z-ccaf657-s42-demoCheck` 并追加 `--smoke`。
+
+```bash
+ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-joint32"
+PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
+    --config experiments/101-frozen-driving/continuation.toml --variant focused \
+    --demos 20261219T044544Z-ccaf657-s42-demo
+```
+
+仅在训练道路上从三个更新后的阶段中选出 `student.pt`。锁定后在留出道路上分别评估各阶段和没有更新的 `initial.pt`，两者使用相同的新提示和 h32。用 `summary/initialization.json` 和 `metrics.json` 中首个阶段的更新前指纹核对起点。

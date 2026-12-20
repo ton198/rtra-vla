@@ -1,0 +1,7 @@
+# Jointly adapt the locked driving policy to observation-only input and h32.
+base = "observations.toml"
+decision_tokens = 32
+
+[warm_start]
+run_id = "20261219T052218Z-1e986a0-s42-steadyFocus"
+sha256 = "06847372770c5fa92bf724ecf1543d60fde2c38baba8a88a070382247065a57a"

@@ -1,6 +1,6 @@
 """Diagnose action-history and language sensitivity on fixed CARLA expert recordings.
 
-All arms generate ten current tokens. Each gets the same previous RGBs, speeds
+All arms generate the same number of current tokens. Each gets the same previous RGBs, speeds
 and executed controls. An optional current-image test uses only the full-history
 weights and clips. Nothing is trained, selected or driven in this replay.
 """
@@ -27,7 +27,7 @@ from .training import Sample, fingerprint, restore
 
 
 def history_delta(reference: Path, candidate: Path) -> dict:
-    """Count changed ten-token sequences, rejecting shifted frames or changed first actions."""
+    """Count changed decision sequences, rejecting shifted frames or changed first actions."""
     paths = sorted(reference.glob("*.jsonl"))
     if not paths or [p.name for p in paths] != sorted(
         p.name for p in candidate.glob("*.jsonl")
@@ -191,15 +191,16 @@ def evaluate_history(
         measure("no_past_text", replace(camera, history_text=False))
         if fingerprint(camera.model) != selected:
             raise RuntimeError("Text intervention changed parameters")
+        reference = plan.pre_joint_stage
         head = deepcopy(camera.model.head.state_dict())
         restore(
-            checkpoints / "decoder.pt",
-            origin["decoder_sha256"],
+            checkpoints / f"{reference}.pt",
+            origin[f"{reference}_sha256"],
             camera,
             plan.sft.prompt,
         )
         camera.model.head.load_state_dict(head)
-        initial = expected["stages"]["decoder"]["fit"]["initial_parameters"]
+        initial = expected["stages"][reference]["fit"]["initial_parameters"]
         if fingerprint(camera.model) != {
             "encoder": initial["encoder"],
             "decoder": selected["decoder"],
