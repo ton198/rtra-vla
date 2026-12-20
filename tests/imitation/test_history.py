@@ -12,9 +12,11 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("peft")
 
 pytest.importorskip("carla")
+from transformers import GenerationConfig
 
 from rtra_vla.data.storage import lines
 from rtra_vla.imitation.history import history_delta
+from rtra_vla.imitation.policy import QwenSampler
 from tests.imitation.test_policy import camera_fixture, observation
 
 
@@ -101,3 +103,40 @@ def test_decision_width() -> None:
         atol=1e-5,
         rtol=1e-4,
     )
+
+
+def test_sampled_plain_speed_history() -> None:
+    """Seeded h32 sampling ignores altered earlier replies while preserving both receipts."""
+
+    prompt = (
+        Path("experiments/101-frozen-driving/driving_decision.txt").read_text().strip()
+    )
+    base = camera_fixture().with_prompt(prompt, plain_speed=True)
+    config = GenerationConfig(do_sample=True, temperature=0.7, top_p=0.8, top_k=20)
+    full, omitted = [
+        replace(
+            base,
+            decision_tokens=32,
+            history_text=history,
+            sampler=QwenSampler(config, torch.device("cpu"), 42),
+        )
+        for history in (True, False)
+    ]
+    obs = [observation(1), observation(2)]
+    past = full.decide([[], []], obs)
+    other = omitted.decide([[], []], obs)
+    for i, (a, b) in enumerate(zip(past, other, strict=True)):
+        assert torch.equal(a.window.decisions, b.window.decisions)
+        assert a.proposal == b.proposal
+        b.window.actions[-1] = torch.tensor([0, 0.3 * i, 0.2 * (1 - i), 0])
+    last = [observation(3), observation(4)]
+    repeated = replace(omitted, sampler=QwenSampler(config, torch.device("cpu"), 42))
+    repeated.decide([[], []], obs)
+    original = omitted.decide([[d] for d in other], last)
+    for d in other:
+        d.window.decisions[-1].fill_(45)
+    altered = repeated.decide([[d] for d in other], last)
+    for a, b, d in zip(original, altered, other, strict=True):
+        assert torch.equal(a.window.decisions[-1], b.window.decisions[-1])
+        assert torch.equal(a.window.actions[0], d.window.actions[-1])
+        assert a.proposal == b.proposal

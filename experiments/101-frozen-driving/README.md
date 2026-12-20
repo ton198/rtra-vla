@@ -821,3 +821,18 @@ done
 - 固定权重、单种子、四条留出道路上的结果不支持替换原提示。两次新评估仅在推理时启用，未训练或更改默认配置。
 
 本地 `$RTRA_HOME/reports/20261220T074702Z-56e1634-s42-direct-plain/` 下，`index.html` 为四组录像和两次独立闭环的逐帧对照，数据来自 `paired.csv` 和 `autonomous.csv`。在该目录依次运行 `export.py`、`drives.py`、`view.py` 可在没有同名 CSV 时生成对照页。`phrases.py` 沿用前节词组统计，`readings.py` 额外覆盖本次两组各种车速表述，`check.py` 核对权重指纹、配置及异常减速。
+
+## 驾驶决策提示与历史回答对照
+
+[driving_decision.txt](driving_decision.txt) 将下一步的驾驶决策放到任务开头，保留实时图像、带符号车速更新说明和驾驶规则。两组均沿用去掉前导零的车速、官方采样参数、8 帧窗口和 h32。仅在推理时切换历史回答。第二组在准备完图像和位置编号后移除过去回答的 token，历史图像、速度、已执行动作和当前生成均保留。原训练和默认评估入口不变。
+
+```bash
+for history in with without
+do
+    ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-decision-$history"
+    PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+        --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT" --decision-history "$history"
+done
+```
+
+小样本使用单独的 ID、`--source 20261220T042444Z-9e27ec3-s42-joint32Check --smoke`。比较两次运行各自的 `qwen` 结果。专家回放先校验每段首帧的生成 token 和动作完全一致，再比较后续帧的重复率、制动和动作误差。独立闭环的状态和采样序列可能随回合长度分化。

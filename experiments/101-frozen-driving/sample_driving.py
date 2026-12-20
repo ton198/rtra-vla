@@ -1,13 +1,14 @@
 """Evaluate prediction-first driving at h32 on a frozen Qwen stage.
 
 Replay one recording for prompt inspection or evaluate the full CARLA course.
-The original camera contract is verified before switching the prompt.
+Verify the original camera contract before changing the prompt or omitting past text.
 """
 
 import argparse
 import json
 import logging
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import torch
@@ -107,6 +108,7 @@ def evaluate(
     prompt_file: str | None,
     max_tokens: int | None,
     direct: str | None,
+    decision_history: str | None,
 ) -> None:
     """Check the source stage and RGB manifest before sampling one continuous seeded stream."""
     root = home()
@@ -123,7 +125,11 @@ def evaluate(
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Source expert archive has changed")
     contract = plan.camera()
-    if direct is not None:
+    if decision_history is not None:
+        prompt_file = "driving_decision.txt"
+        contract["history_text"] = decision_history == "with"
+        contract["speed_format"] = "plain"
+    elif direct is not None:
         prompt_file = "direct_forecast.txt"
         contract["speed_format"] = direct
     if prompt_file is not None:
@@ -164,8 +170,10 @@ def evaluate(
             camera = camera.natural_response(contract["prompt"], max_tokens)
         elif prompt_file is not None:
             camera = camera.with_prompt(
-                contract["prompt"], plain_speed=direct == "plain"
+                contract["prompt"], plain_speed=contract.get("speed_format") == "plain"
             )
+        if "history_text" in contract:
+            camera = replace(camera, history_text=contract["history_text"])
         artifacts = directory / "artifacts"
         out = directory / "summary"
         if clip is not None:
@@ -244,6 +252,11 @@ def main() -> None:
         choices=("padded", "plain"),
         help="Discourage measurement recitation with zero-padded or plain signed speed",
     )
+    mode.add_argument(
+        "--decision-history",
+        choices=("with", "without"),
+        help="Use the driving decision prompt and plain speed, retaining or dropping prior responses",
+    )
     parser.set_defaults(prompt_file="prediction_first.txt")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
@@ -262,6 +275,7 @@ def main() -> None:
         "driving_prediction.txt" if args.max_tokens is not None else args.prompt_file,
         args.max_tokens,
         args.direct,
+        args.decision_history,
     )
 
 
