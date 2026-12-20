@@ -173,6 +173,18 @@ def read_recording(
     return Recording(name, ticks, pixels)
 
 
+def read_demonstration(
+    source: Path, name: str, manifest: dict, size: tuple[int, int]
+) -> Recording:
+    """Require a verified recording with uninterrupted expert actions."""
+    clip = read_recording(source, name, manifest, size)
+    if any(
+        not t["teacher_controlled"] or t["command"] != t["teacher"] for t in clip.ticks
+    ):
+        raise ValueError(f"Unexpected command in demonstration {clip.name}")
+    return clip
+
+
 def replay_recordings(
     camera: Camera, recordings: list[Recording], destination: Path
 ) -> list[Sample]:
@@ -224,14 +236,9 @@ def replay_demonstrations(
     for item in exercises:
         names = [f"{scene}-{item.case.name}" for scene in scenes]
         clips = [
-            read_recording(source, key, manifest, camera.collate.size) for key in names
+            read_demonstration(source, key, manifest, camera.collate.size)
+            for key in names
         ]
-        for clip in clips:
-            if any(
-                not t["teacher_controlled"] or t["command"] != t["teacher"]
-                for t in clip.ticks
-            ):
-                raise ValueError(f"Unexpected command in demonstration {clip.name}")
         result.extend(replay_recordings(camera, clips, destination))
         logger.info("Replay %s %s cumulative=%d", split, item.case.name, len(result))
     return result

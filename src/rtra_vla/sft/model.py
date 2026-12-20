@@ -193,8 +193,20 @@ class DrivingModel(nn.Module):
         choose: Callable[[Tensor], Tensor] | None = None,
         *,
         decision_tokens: int = BUDGET,
+        eos_ids: tuple[int, ...] = (),
     ) -> tuple[Tensor, Tensor]:
-        """Return [B,T,K] IDs and [B,T,D] hK. Choose maps masked [B,V] logits to [B,1] IDs."""
+        """Return [B,T,K] IDs and [B,T,D] final text states on the input device.
+
+        Choose maps masked [B,V] logits to [B,1] IDs. For a single current
+        decision, EOS can end the response after one or more content tokens.
+        EOS is not consumed here. The collator closes the turn after the action.
+        """
+        forbidden = self.forbidden
+        if eos_ids:
+            if len(readouts) != 1 or x.embeddings.size(0) != 1:
+                raise ValueError("EOS decoding requires a single current decision")
+            ends = forbidden.new_tensor(eos_ids)
+            forbidden = forbidden[~torch.isin(forbidden, ends)]
         if type(decision_tokens) is not int or decision_tokens < 1:
             raise ValueError("Need a positive number of decision tokens")
         cache = None
@@ -219,12 +231,17 @@ class DrivingModel(nn.Module):
             generated = []
             for j in range(stop, end + 1):
                 logits = self.base.lm_head(out.last_hidden_state[:, -1])
-                logits.index_fill_(-1, self.forbidden, float("-inf"))
+                # The action decoder needs at least one ordinary token.
+                logits.index_fill_(
+                    -1, forbidden if generated else self.forbidden, float("-inf")
+                )
                 token = (
                     logits.argmax(-1, keepdim=True)
                     if choose is None
                     else choose(logits)
                 )
+                if eos_ids and token.item() in eos_ids:
+                    break
                 generated.append(token)
                 out = self.base.model.language_model(
                     input_ids=token,

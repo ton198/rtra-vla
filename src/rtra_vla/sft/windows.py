@@ -17,13 +17,13 @@ from rtra_vla.data.tokenization import BUDGET, MODEL, REVISION, SHA256
 
 @dataclass(frozen=True)
 class Window:
-    """A contiguous run of up to T frames from one release."""
+    """T aligned frames. Variable-length responses are collated one window at a time."""
 
     clip: str
     start: int
     images: list[Path | Image.Image]
     speeds: list[float]
-    decisions: Tensor  # long [T, K]
+    decisions: Tensor | list[Tensor]  # long [T,K] or a list of long [K_t]
     actions: Tensor  # float32 [T, 4], original control range
 
 
@@ -140,6 +140,8 @@ class Collator:
 
     def __call__(self, windows: list[Window], *, grid: Tensor | None = None) -> Batch:
         """Pad only the tail. A cached CPU grid [images,3] skips image preprocessing."""
+        if len(windows) > 1 and any(isinstance(w.decisions, list) for w in windows):
+            raise ValueError("Variable-length decisions require a single window")
         steps = max(len(w.images) for w in windows)
         images = []
         rows = []

@@ -1,25 +1,73 @@
-"""Compare single-path Qwen sampling with the same stage's archived greedy drives.
+"""Evaluate natural Qwen responses or reproduce fixed-width driving on a frozen stage.
 
-Use the original held-out CARLA recordings and fresh autonomous resets. This
-experiment does not fit weights, reselect checkpoints or change the skill.
+Replay one recording for prompt inspection or evaluate the full CARLA course.
+The original camera contract is verified before switching the prompt.
 """
 
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
+
+import torch
 
 from rtra_vla.data.schema import Layout, home
 from rtra_vla.data.storage import save, write_text
-from rtra_vla.imitation.episodes import autonomous, compare, replay_demonstrations
+from rtra_vla.imitation.episodes import (
+    autonomous,
+    compare,
+    read_demonstration,
+    replay_demonstrations,
+    replay_recordings,
+)
 from rtra_vla.imitation.evaluation import evaluation_plan
 from rtra_vla.imitation.experiment import demonstration_source, load_camera, open_course
-from rtra_vla.imitation.training import fingerprint, restore
+from rtra_vla.imitation.policy import Camera
+from rtra_vla.imitation.training import Sample, fingerprint, restore
 from rtra_vla.planner.record import trial
+
+
+def response_stats(samples: list[Sample], camera: Camera) -> dict:
+    """Count visible content only and distinguish sampled stops from guard-limit hits."""
+    lengths = [s.decision.window.decisions[-1].numel() for s in samples]
+    return {
+        "min_tokens": min(lengths),
+        "max_tokens": max(lengths),
+        "mean_tokens": sum(lengths) / len(lengths),
+        "limit_hits": lengths.count(camera.decision_tokens) if camera.eos_ids else None,
+    }
+
+
+def preview(camera: Camera, demos: Path, clip: str, directory: Path) -> dict:
+    """Run one manifest-verified recording with executed teacher actions and no simulator."""
+    manifest = json.loads((demos / "summary/metrics.json").read_text())["held_out"][
+        "files"
+    ]
+    if clip not in manifest:
+        raise ValueError(f"Unknown held-out clip {clip}")
+    recording = read_demonstration(
+        demos / "artifacts/held_out", clip, manifest, camera.collate.size
+    )
+    output = directory / "artifacts/replay"
+    output.mkdir()
+    samples = replay_recordings(camera, [recording], output)
+    return {"matched": compare(samples), "response": response_stats(samples, camera)}
 
 
 def report(run_id: str, metrics: dict) -> str:
     """Separate equal-clip expert errors from autonomous passes and repetition counts."""
+    if "greedy" not in metrics:
+        score = metrics["qwen"]["matched"]
+        stats = metrics["qwen"]["response"]
+        return (
+            f"# {run_id}\n\n"
+            f"Recorded expert drive only. No autonomous evaluation.\n\n"
+            f"Frames {score['frames']}, repeats {score['repeated']}/{score['with_history']}, "
+            f"normalized MAE {score['normalized_mae']:.5f}.\n\n"
+            f"Response tokens {stats['min_tokens']} to {stats['max_tokens']}, "
+            f"mean {stats['mean_tokens']:.1f}. Limit hits {stats['limit_hits']}.\n"
+        )
     rows = [
         f"# {run_id}",
         "",
@@ -49,7 +97,15 @@ def report(run_id: str, metrics: dict) -> str:
     return "\n".join(rows) + "\n"
 
 
-def evaluate(source_id: str, stage: str, run_id: str, port: int, smoke: bool) -> None:
+def evaluate(
+    source_id: str,
+    stage: str,
+    run_id: str,
+    port: int | None,
+    smoke: bool,
+    clip: str | None,
+    max_tokens: int | None,
+) -> None:
     """Check the source stage and RGB manifest before sampling one continuous seeded stream."""
     root = home()
     experiment = Path(__file__).resolve().parent
@@ -64,11 +120,19 @@ def evaluate(source_id: str, stage: str, run_id: str, port: int, smoke: bool) ->
     demos = parent / Layout(root, origin["demonstrations"]["id"]).version
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Source expert archive has changed")
+    contract = plan.camera()
+    if max_tokens is not None:
+        contract["prompt"] = (experiment / "driving_prediction.txt").read_text().strip()
+        contract["training_budget"] = contract.pop("budget")
+        contract["max_tokens"] = max_tokens
+        contract["termination"] = "eos"
+        contract["readout"] = "last_content_token"
     settings = {
         "source": origin,
         "stage": stage,
         "stage_sha256": baseline["fit"]["sha256"],
-        "camera": plan.camera(),
+        "camera": contract,
+        "clip": clip,
         "simulation": plan.simulation(),
         "decoding": plan.schedule.decoding,
         "port": port,
@@ -89,17 +153,32 @@ def evaluate(source_id: str, stage: str, run_id: str, port: int, smoke: bool) ->
         before = fingerprint(camera.model)
         if before != baseline["fit"]["parameters"]:
             raise ValueError("Mismatched source parameters")
+        if max_tokens is not None:
+            camera = camera.natural_response(contract["prompt"], max_tokens)
         artifacts = directory / "artifacts"
         out = directory / "summary"
-        metrics = {
-            "greedy": {key: baseline[key] for key in ("matched", "evaluation")},
-            "qwen": {},
-            "parameters": before,
-            "excluded": 0,
-        }
-        with open_course(root, plan, port, directory, camera) as room:
-            matched = compare(
-                replay_demonstrations(
+        if clip is not None:
+            save(
+                out / "environment.json",
+                {
+                    "sampling": camera.sampler.settings,
+                    "eos_ids": camera.eos_ids,
+                    "gpu": torch.cuda.get_device_name(camera.model.action_type.device),
+                    "gpu_selection": os.environ.get("CUDA_VISIBLE_DEVICES"),
+                    "cuda": torch.version.cuda,
+                },
+            )
+            sampled = preview(camera, demos, clip, directory)
+            metrics = {"qwen": sampled, "parameters": before, "excluded": 0}
+        else:
+            metrics = {
+                "greedy": {key: baseline[key] for key in ("matched", "evaluation")},
+                "qwen": {},
+                "parameters": before,
+                "excluded": 0,
+            }
+            with open_course(root, plan, port, directory, camera) as room:
+                samples = replay_demonstrations(
                     camera,
                     demos,
                     "held_out",
@@ -107,17 +186,18 @@ def evaluate(source_id: str, stage: str, run_id: str, port: int, smoke: bool) ->
                     room.exercises,
                     artifacts / "replay",
                 )
-            )
-            if (
-                matched["by_clip"].keys() != baseline["matched"]["by_clip"].keys()
-                or matched["frames"] != baseline["matched"]["frames"]
-            ):
-                raise ValueError("Held-out recording mismatch")
-            metrics["qwen"]["matched"] = matched
-            save(out / "metrics.json", metrics)
-            metrics["qwen"]["evaluation"] = autonomous(
-                room, camera, scenes, artifacts / "autonomous", seed
-            )
+                matched = compare(samples)
+                metrics["qwen"]["response"] = response_stats(samples, camera)
+                if (
+                    matched["by_clip"].keys() != baseline["matched"]["by_clip"].keys()
+                    or matched["frames"] != baseline["matched"]["frames"]
+                ):
+                    raise ValueError("Held-out recording mismatch")
+                metrics["qwen"]["matched"] = matched
+                save(out / "metrics.json", metrics)
+                metrics["qwen"]["evaluation"] = autonomous(
+                    room, camera, scenes, artifacts / "autonomous", seed
+                )
         if fingerprint(camera.model) != before:
             raise RuntimeError("Evaluation changed action parameters")
         save(out / "metrics.json", metrics)
@@ -125,20 +205,41 @@ def evaluate(source_id: str, stage: str, run_id: str, port: int, smoke: bool) ->
 
 
 def main() -> None:
-    """Evaluate a named source stage with the standard h32 sampling configuration."""
+    """Use natural responses by default, retaining the old fixed-width control."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id")
     parser.add_argument("--source", required=True)
     parser.add_argument(
         "--stage", choices=("joint", "online-1", "online-2"), default="online-1"
     )
-    parser.add_argument("--port", type=int, required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--port", type=int, help="Full replay and autonomous resets")
+    target.add_argument("--clip", help="Replay only this held-out recording")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--fixed",
+        action="store_true",
+        help="Reproduce the original h32 prompt and decoder",
+    )
+    mode.add_argument(
+        "--max-tokens", type=int, default=512, help="Runaway generation guard per frame"
+    )
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
-    evaluate(args.source, args.stage, args.run_id, args.port, args.smoke)
+    if args.max_tokens < 1:
+        parser.error("--max-tokens must be positive")
+    evaluate(
+        args.source,
+        args.stage,
+        args.run_id,
+        args.port,
+        args.smoke,
+        args.clip,
+        None if args.fixed else args.max_tokens,
+    )
 
 
 if __name__ == "__main__":

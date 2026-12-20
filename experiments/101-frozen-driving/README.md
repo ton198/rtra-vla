@@ -4,7 +4,7 @@
 
 ## 当前逐帧输入
 
-当前 h32 评估使用 [sampling.toml](sampling.toml)，运行命令见[单路径采样](#qwen-单路径采样)。输入沿用 [observations.toml](observations.toml) 和 `--variant focused`。窗口开头只放一次 [无例句的系统指令](no_examples.txt)，包括对下一秒的预测要求。每条 User 消息只有前视 RGB 和当帧车速，例如图像后紧接 `Speed: +002.87 m/s`。省略 `[focus].question` 即移除逐帧问题，不传空字符串。历史文字和动作回执仍按原接口写入。从已选权重续训使用 [continuation.toml](continuation.toml)，具体命令和结果见[联合续训](#从现有动作权重联合续训-h32)。从头训练 10 个 token 的配置仍可用以下命令。
+当前采样评估默认使用[自然长度回答](#自然长度回答)。历史 h32 评估使用 [sampling.toml](sampling.toml)，运行命令见[单路径采样](#qwen-单路径采样)。输入沿用 [observations.toml](observations.toml) 和 `--variant focused`。窗口开头只放一次 [无例句的系统指令](no_examples.txt)，包括对下一秒的预测要求。每条 User 消息只有前视 RGB 和当帧车速，例如图像后紧接 `Speed: +002.87 m/s`。省略 `[focus].question` 即移除逐帧问题，不传空字符串。历史文字和动作回执仍按原接口写入。从已选权重续训使用 [continuation.toml](continuation.toml)，具体命令和结果见[联合续训](#从现有动作权重联合续训-h32)。从头训练 10 个 token 的配置仍可用以下命令。
 
 ```bash
 "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" --variant focused --demos "$DEMO" \
@@ -715,12 +715,12 @@ PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
 
 从固定 Qwen3-VL-2B-Instruct 快照的 `generation_config.json` 读取温度 0.7、top-k 20、top-p 0.8、重复惩罚 1.0。按此顺序缩放和筛选 logits，每步抽一个 token。独立的 PyTorch 随机数生成器使用配置种子，回放与闭环按顺序共用该随机流。保留驾驶接口的特殊 token 屏蔽和固定 32 个生成位置，始终用 h32 预测动作。环境摘要记录实际采样参数。其他配置未指定 `decoding` 时保留贪心解码。
 
-在 Town03 渲染服务已启动且 `PORT` 为其 RPC 端口时运行以下命令。小样本验证改用源运行 `20261220T042444Z-9e27ec3-s42-joint32Check`，生成独立 ID 并追加 `--smoke`。
+以下命令用当前入口的 `--fixed` 复现历史 h32 方案。使用原提交 2915032 时省略此开关。在 Town03 渲染服务已启动且 `PORT` 为其 RPC 端口时运行。小样本验证改用源运行 `20261220T042444Z-9e27ec3-s42-joint32Check`，生成独立 ID 并追加 `--smoke`。
 
 ```bash
 ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-sample32"
 PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
-    --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT"
+    --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT" --fixed
 ```
 
 ### 单路径采样结果
@@ -735,3 +735,17 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py
 相同 304 帧专家录像上，12 段首帧的采样回答均与贪心不同。各段内只有 `14-straight` 第 7 步的 32 个 token 相比上一步发生变化，从保持速度改为制动。12 段中仅 2 段的归一化动作 MAE 降低。模型自主驾驶时两组均无接管，采样组通过 7/12，贪心组通过 9/12。提前碰撞会缩短回合，故两组可比较的相邻帧对数不同。本轮单个种子下仍频繁复用历史文字，不能据此推断其他种子或针对采样重新训练后的表现。
 
 本地 `$RTRA_HOME/reports/20261220T054003Z-2915032-s42-sample32/` 的 `index.html` 可交互查看录像逐帧原文、车速、净距和踏板曲线，`paired.csv` 逐帧列出两组预测和专家动作。运行同目录的 `export.py`（目标 CSV 需不存在）、`view.py` 可依次重建。输入为示范运行的 `artifacts/held_out/`、源模型的 `artifacts/teacher-test-online-1/` 和采样运行的 `artifacts/replay/` 下的 JSONL。该对照只对齐专家录像。
+
+## 自然长度回答
+
+`sample_driving.py` 默认先校验旧权重的原始输入契约，再换成 [driving_prediction.txt](driving_prediction.txt)。该文件是推理时的系统提示，保留驾驶规范与下一秒预测，允许根据画面解释驾驶判断，取消固定字数、少思考和禁止解释的要求。每帧仍只输入前视画面和车速，保留七轮以内的完整历史文字与实际动作，不加提问、模板或例句。
+
+沿用官方单路径采样。至少生成一个正文 token，允许模型以原生 EOS 结束。动作头读取最后一个正文 token 的隐藏状态，下一帧只回填实际生成的文字和动作，回合分隔符由原有拼接器写入。为避免不终止的生成，`--max-tokens` 默认 512，命中上限计为截断。每条历史的长度可能不同，逐窗口推理。此设置用于推理，训练仍使用原有固定宽度。动作头在 h32 上训练，观察到的动作差异可能来自提示、读出位置和历史变化。
+
+```bash
+ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-natural"
+PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+    --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --clip 74-stop-13
+```
+
+单段回放直接读取已存的 CARLA 专家录像。小样本用独立 ID，源运行换为 `20261220T042444Z-9e27ec3-s42-joint32Check`，用 `--clip 74-stop-16 --smoke`。完整评估需启动 Town03 并将 `--clip` 及其参数替换为 `--port "$PORT"`。要恢复原提示和固定 32 个 token，加 `--fixed`。

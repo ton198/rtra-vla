@@ -136,3 +136,38 @@ def test_snapshot_sampling() -> None:
     torch.testing.assert_close(
         stream.replay([second])[0], stream.model.head(second.hidden)
     )
+
+
+def test_natural_response_history() -> None:
+    """Keep only real text before each action and read the final content state before EOS."""
+    camera = camera_fixture()
+    camera.model.base.generation_config.eos_token_id = [62, 63]
+    tokens = iter([11, 12, 62, 13, 63, 14, 15, 16, 17])
+
+    def choose(scores: torch.Tensor) -> torch.Tensor:
+        """Supply known text and termination IDs after checking the reserved token mask."""
+        token = next(tokens)
+        assert scores[0, token].isfinite() and scores[0, 60].isneginf()
+        if token in (11, 13, 14):
+            assert scores[0, 62].isneginf()
+        return torch.tensor([[token]])
+
+    natural = replace(camera.natural_response("drive", 4), sampler=choose)
+    driver = Driver(natural, [False] * 3)
+    for frame, expected in enumerate(([11, 12], [13], [14, 15, 16, 17]), 1):
+        driver.propose(observation(frame))
+        driver.confirm((0, 0.2, 0, 0))
+        last = driver.history[-1]
+        assert last.window.decisions[-1].tolist() == expected
+        batch = natural.collate([last.window])
+        state = natural.model.hidden(natural.model.prepare(batch))
+        torch.testing.assert_close(
+            last.hidden, state[0, batch.readouts[-1]], atol=1e-5, rtol=1e-4
+        )
+    assert driver.history[1].window.decisions[0].tolist() == [11, 12]
+    assert last.window.decisions[0].tolist() == [13]
+    assert last.window.actions[0, 1].item() == pytest.approx(0.2)
+    with pytest.raises(ValueError, match="inference only"):
+        natural.replay(driver.history)
+    with pytest.raises(ValueError, match="nonempty"):
+        camera.natural_response("", 32)

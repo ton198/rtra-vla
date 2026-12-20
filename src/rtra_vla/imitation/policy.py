@@ -115,17 +115,41 @@ class Camera:
     history_text: bool = True  # False is an inference-only control.
     decision_tokens: int = BUDGET
     sampler: QwenSampler | None = None
+    eos_ids: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject active adapters or an unfrozen backbone before any caching."""
         if type(self.decision_tokens) is not int or self.decision_tokens < 1:
             raise ValueError("Need a positive number of decision tokens")
+        if self.eos_ids and not self.history_text:
+            raise ValueError("EOS inference requires full decision history")
         if self.frames < 2 or any(
             p.requires_grad or "lora_" in k
             for k, p in self.model.base.named_parameters()
         ):
             raise ValueError("Need a frozen native backbone and at least two frames")
         self.model.eval()
+
+    def natural_response(self, prompt: str, max_tokens: int) -> "Camera":
+        """Switch a restored camera to an EOS-terminated inference prompt without changing weights."""
+        if not prompt.strip():
+            raise ValueError("Expected a nonempty driving prompt")
+        eos = self.model.base.generation_config.eos_token_id
+        if isinstance(eos, int):
+            eos = [eos]
+        if not eos or not set(eos).issubset(self.model.forbidden.tolist()):
+            raise ValueError("Expected reserved Qwen EOS IDs")
+        return replace(
+            self,
+            collate=Collator(
+                self.collate.processor,
+                prompt,
+                *self.collate.size,
+                frame_question=self.collate.frame_question,
+            ),
+            decision_tokens=max_tokens,
+            eos_ids=tuple(eos),
+        )
 
     def _encode(self, observations: list[Observation]) -> list[ImageTokens]:
         """Encode each new RGB once. Preserve Qwen's native visual and DeepStack tokens."""
@@ -150,9 +174,15 @@ class Camera:
     def decide(
         self, histories: list[list[Decision]], observations: list[Observation]
     ) -> list[Decision]:
-        """Generate the current K IDs and hK for one or more equally long prefixes."""
+        """Generate each current response and read the action at its final content token."""
         if not histories or len(histories) != len(observations):
             raise ValueError("One history is required per observation")
+        if self.eos_ids and len(observations) > 1:
+            # Each prefix can now have different visual and action positions.
+            return [
+                self.decide([past], [obs])[0]
+                for past, obs in zip(histories, observations, strict=True)
+            ]
         windows = [
             frame_window(
                 "camera",
@@ -160,6 +190,7 @@ class Camera:
                 obs,
                 self.frames,
                 decision_tokens=self.decision_tokens,
+                variable_length=bool(self.eos_ids),
             )
             for past, obs in zip(histories, observations, strict=True)
         ]
@@ -178,7 +209,11 @@ class Camera:
         if not self.history_text and len(batch.readouts) > 1:
             x, last = _omit_text(x, batch.readouts, self.decision_tokens)
         ids, states = self.model.decode(
-            x, [last], self.sampler, decision_tokens=self.decision_tokens
+            x,
+            [last],
+            self.sampler,
+            decision_tokens=self.decision_tokens,
+            eos_ids=self.eos_ids,
         )
         # Keep both action interfaces in fp32 even when the frozen LM runs in bf16.
         hidden = states[:, 0].float()
@@ -205,10 +240,14 @@ class Camera:
         Replay discrete tokens generated during collection. Never differentiate
         through argmax, reuse a detached hK, or supply today's expert as a prompt.
         """
+        if self.eos_ids:
+            raise ValueError("EOS termination is inference only")
         if not self.history_text:
             raise ValueError("Removing history text is inference only")
         if not decisions or any(
-            d.window.decisions.size(-1) != self.decision_tokens for d in decisions
+            not isinstance(d.window.decisions, Tensor)
+            or d.window.decisions.size(-1) != self.decision_tokens
+            for d in decisions
         ):
             raise ValueError("Decision width does not match the training camera")
         batch, layers = self._inputs(

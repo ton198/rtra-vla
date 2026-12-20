@@ -56,8 +56,9 @@ def frame_window(
     frames: int,
     *,
     decision_tokens: int = BUDGET,
+    variable_length: bool = False,
 ) -> Window:
-    """Reserve K current token slots after at most frames-1 completed decisions of equal width."""
+    """Reserve K current slots, preserving only actual generated IDs for EOS history."""
     if obs.image is None:
         raise ValueError("The vision policy requires a rendered RGB observation")
     start = max(0, len(past) + 1 - frames)
@@ -65,18 +66,25 @@ def frame_window(
     if (
         type(decision_tokens) is not int
         or decision_tokens < 1
-        or any(w.decisions.size(-1) != decision_tokens for w in blocks)
+        or (
+            not variable_length
+            and any(
+                not isinstance(w.decisions, Tensor)
+                or w.decisions.size(-1) != decision_tokens
+                for w in blocks
+            )
+        )
     ):
         raise ValueError("Expected a consistent positive decision width")
+    history = [w.decisions[-1] for w in blocks] + [
+        torch.zeros(decision_tokens, dtype=torch.long)
+    ]
     return Window(
         scene,
         start,
         [w.images[-1] for w in blocks] + [obs.image],
         [w.speeds[-1] for w in blocks] + [obs.speed_mps],
-        torch.stack(
-            [w.decisions[-1] for w in blocks]
-            + [torch.zeros(decision_tokens, dtype=torch.long)]
-        ),
+        history if variable_length else torch.stack(history),
         torch.stack([w.actions[-1] for w in blocks] + [torch.zeros(4)]),
     )
 
