@@ -191,3 +191,38 @@ def test_prediction_first_h32() -> None:
     )
     for step, end in enumerate(after.readouts):
         assert torch.equal(after.ids[0, end - 31 : end + 1], ids[step])
+
+
+@pytest.mark.skipif(
+    not os.environ.get("RTRA_REAL_TOKENIZER"), reason="requires the pinned processor"
+)
+def test_direct_speed_alignment() -> None:
+    """Both formats preserve batched h32 positions across signs and digit boundaries."""
+    processor = AutoProcessor.from_pretrained(
+        home() / "models" / REVISION, local_files_only=True
+    )
+    prompt = CONFIG.with_name("direct_forecast.txt").read_text().strip()
+    assert "Avoid restating measurements" in prompt and "0.1 seconds" in prompt
+    camera = Camera(
+        tiny_model(rank=0), Collator(processor, prompt, 64, 64), 8, decision_tokens=32
+    )
+    plain = camera.with_prompt(prompt, plain_speed=True)
+    image = Image.new("RGB", camera.collate.size)
+    ids = torch.arange(64).reshape(2, 32)
+    windows = [
+        Window("drive", 0, [image, image], speeds, ids, torch.zeros(2, 4))
+        for speeds in ([7.98, -0.01], [10.0, -100.0], [9.999, 0.0])
+    ]
+    padded = camera.collate(windows)
+    compact = plain.collate(windows)
+    assert padded.readouts == compact.readouts
+    assert torch.equal(padded.mask, compact.mask)
+    for i, w in enumerate(windows):
+        old = processor.tokenizer.decode(padded.ids[i])
+        new = processor.tokenizer.decode(compact.ids[i])
+        for step, end in enumerate(compact.readouts):
+            assert f"Speed: {w.speeds[step]:+07.2f} m/s<|im_end|>" in old
+            assert f"Speed: {w.speeds[step]:+.2f} m/s" in new
+            assert torch.equal(compact.ids[i, end - 31 : end + 1], ids[step])
+    with pytest.raises(ValueError, match="Speed exceeds"):
+        plain.collate([replace(windows[0], speeds=[999.999, 0.0])])

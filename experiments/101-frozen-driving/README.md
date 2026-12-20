@@ -790,3 +790,18 @@ PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py
 - 这组固定权重、单种子、四条留出道路的结果不支持直接替换原驾驶提示。文字变化与闭环表现应分别判断。未更改训练提示或检查点。
 
 本地 `$RTRA_HOME/reports/20261220T071938Z-a6af516-s42-predict32/` 中，`export.py` 和 `view.py` 生成 304 帧录像对照表 `paired.csv` 和交互页 `index.html`，`phrases.py` 生成分场景统计 `phrases.json`，`drives.py` 单独导出 239 帧预测优先组自主驾驶的 `autonomous.csv`。各文件使用对应运行下的 JSONL。
+
+## 直接预测并避免复述测量值
+
+[direct_forecast.txt](direct_forecast.txt) 只修改了预测优先提示的第二段，要求直接预判下一秒，避免重复输入的测量值。保留 0.1 秒观测更新说明、历史回执、采样设置和 h32。默认入口仍用上一节的提示，训练配置不变。
+
+通过 `--direct padded` 保持原车速字段，通过 `--direct plain` 把 `+007.98 m/s` 改写成 `+7.98 m/s`，保留符号和两位小数。Qwen 逐位编码数字，删除几位前导零就在单位之后插入几个单空格 token，确保批内各帧读出对齐。因此对照比较的是完整的字段格式，包括空格变化。先用上一节的小样本来源和 `--smoke` 分别检查两组。
+
+```bash
+for fmt in padded plain
+do
+    ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-direct-$fmt"
+    PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+        --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT" --direct "$fmt"
+done
+```

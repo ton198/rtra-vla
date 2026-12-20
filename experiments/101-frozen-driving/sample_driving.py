@@ -106,6 +106,7 @@ def evaluate(
     clip: str | None,
     prompt_file: str | None,
     max_tokens: int | None,
+    direct: str | None,
 ) -> None:
     """Check the source stage and RGB manifest before sampling one continuous seeded stream."""
     root = home()
@@ -122,6 +123,9 @@ def evaluate(
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Source expert archive has changed")
     contract = plan.camera()
+    if direct is not None:
+        prompt_file = "direct_forecast.txt"
+        contract["speed_format"] = direct
     if prompt_file is not None:
         contract["prompt"] = (experiment / prompt_file).read_text().strip()
     if max_tokens is not None:
@@ -159,7 +163,9 @@ def evaluate(
         if max_tokens is not None:
             camera = camera.natural_response(contract["prompt"], max_tokens)
         elif prompt_file is not None:
-            camera = camera.with_prompt(contract["prompt"])
+            camera = camera.with_prompt(
+                contract["prompt"], plain_speed=direct == "plain"
+            )
         artifacts = directory / "artifacts"
         out = directory / "summary"
         if clip is not None:
@@ -233,6 +239,11 @@ def main() -> None:
         type=int,
         help="Use the historical natural response prompt and stop at EOS or this limit",
     )
+    mode.add_argument(
+        "--direct",
+        choices=("padded", "plain"),
+        help="Discourage measurement recitation with zero-padded or plain signed speed",
+    )
     parser.set_defaults(prompt_file="prediction_first.txt")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
@@ -250,6 +261,7 @@ def main() -> None:
         args.clip,
         "driving_prediction.txt" if args.max_tokens is not None else args.prompt_file,
         args.max_tokens,
+        args.direct,
     )
 
 

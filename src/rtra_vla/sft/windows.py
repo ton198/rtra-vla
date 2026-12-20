@@ -115,6 +115,7 @@ class Collator:
         height: int,
         *,
         frame_question: str | None = None,
+        plain_speed: bool = False,
     ) -> None:
         """Use the pinned Qwen chat format and reserve one nonvisual ID for action slots."""
         self.processor = processor
@@ -127,16 +128,30 @@ class Collator:
             + [processor.image_token_id] * count
             + self._encode("<|vision_end|>")
         )
+        self.plain_speed = plain_speed
         self.frame_question = frame_question
         if frame_question is not None:
             validate_question(frame_question)
             self.image_ids.extend(self._encode(frame_question + "\n"))
+        self.assistant_start = self._encode("<|im_end|>\n<|im_start|>assistant\n")
         self.end = self._encode("<|im_end|>\n")
         self.pad = processor.tokenizer.pad_token_id
 
     def _encode(self, text: str) -> list[int]:
         """Tokenize formatting and speed only, preserving published decision boundaries."""
         return self.processor.tokenizer.encode(text, add_special_tokens=False)
+
+    def _speed_ids(self, speed: float) -> list[int]:
+        """Keep the pinned tokenizer's fixed width even when dropping leading zeros."""
+        if not self.plain_speed:
+            return self._encode(f"Speed: {speed:+07.2f} m/s")
+        value = f"{speed:+.2f}"
+        if len(value) > 7:
+            raise ValueError("Speed exceeds the signed three-digit observation field")
+        # Qwen encodes digits individually but merges adjacent whitespace in text.
+        return self._encode(f"Speed: {value} m/s") + self._encode(" ") * (
+            7 - len(value)
+        )
 
     def __call__(self, windows: list[Window], *, grid: Tensor | None = None) -> Batch:
         """Pad only the tail. A cached CPU grid [images,3] skips image preprocessing."""
@@ -159,11 +174,8 @@ class Collator:
                             image = im.convert("RGB")
                     images.append(image.resize(self.size, Image.Resampling.BICUBIC))
                 row.extend(self.image_ids)
-                row.extend(
-                    self._encode(
-                        f"Speed: {w.speeds[t]:+07.2f} m/s<|im_end|>\n<|im_start|>assistant\n"
-                    )
-                )
+                row.extend(self._speed_ids(w.speeds[t]))
+                row.extend(self.assistant_start)
                 row.extend(w.decisions[t].tolist())
                 if len(readouts) == t:
                     readouts.append(len(row) - 1)

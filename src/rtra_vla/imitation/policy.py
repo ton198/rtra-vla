@@ -130,8 +130,8 @@ class Camera:
             raise ValueError("Need a frozen native backbone and at least two frames")
         self.model.eval()
 
-    def with_prompt(self, prompt: str) -> "Camera":
-        """Replace only the system message, preserving the sampler and action readout."""
+    def with_prompt(self, prompt: str, *, plain_speed: bool = False) -> "Camera":
+        """Select prompt and speed formatting while keeping the sampler and action readout."""
         if not prompt.strip():
             raise ValueError("Expected a nonempty driving prompt")
         return replace(
@@ -141,6 +141,7 @@ class Camera:
                 prompt,
                 *self.collate.size,
                 frame_question=self.collate.frame_question,
+                plain_speed=plain_speed,
             ),
         )
 
