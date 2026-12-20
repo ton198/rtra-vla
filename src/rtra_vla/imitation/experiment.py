@@ -32,7 +32,7 @@ from rtra_vla.sim.carla_world import CarlaWorld
 from .approaches import assess_approaches, paired_replay
 from .config import Plan
 from .episodes import Circuit, autonomous, collect, compare, replay_demonstrations
-from .policy import Camera
+from .policy import Camera, QwenSampler
 from .training import (
     MatchedPairs,
     action_state,
@@ -370,12 +370,19 @@ def load_camera(root: Path, plan: Plan) -> Camera:
     model.project.requires_grad_(False)
     model.action_type.requires_grad_(False)
     actuator = exclusive_pedals if plan.schedule.actuation == "net" else None
+    sampler = None
+    if plan.schedule.decoding == "qwen":
+        sampler = QwenSampler(
+            model.base.generation_config, model.action_type.device, plan.schedule.seed
+        )
+        logger.info("Qwen sampling %s", sampler.settings)
     return Camera(
         model,
         collate,
         plan.sft.frames,
         actuator,
         decision_tokens=plan.schedule.decision_tokens,
+        sampler=sampler,
     )
 
 
@@ -427,6 +434,7 @@ def open_course(
                     p.numel() for p in model.base.parameters() if p.requires_grad
                 ),
                 prompt_length=len(camera.collate.prefix),
+                sampling=camera.sampler.settings if camera.sampler else None,
             )
         save(directory / "summary" / "environment.json", environment)
         yield room

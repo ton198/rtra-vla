@@ -117,3 +117,15 @@ def test_pinned_transfer_and_joint_fit(tmp_path: Path) -> None:
     checkpoint.write_bytes(b"changed")
     with pytest.raises(ValueError, match="checksum"):
         initialize_student(camera, plan, tmp_path)
+
+
+def test_sampling_plan() -> None:
+    """Opt into snapshot decoding without changing the h32 weights or observation contract."""
+    control = Plan.load(CONFIG, "focused", False)
+    sampled = Plan.load(CONFIG.with_name("sampling.toml"), "focused", False)
+    assert control.schedule.decoding == "greedy"
+    assert sampled == replace(
+        control, schedule=replace(control.schedule, decoding="qwen")
+    )
+    with pytest.raises(ValueError, match="Decoding"):
+        replace(sampled.schedule, decoding="unknown")

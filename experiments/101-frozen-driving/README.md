@@ -4,7 +4,7 @@
 
 ## 当前逐帧输入
 
-使用 [observations.toml](observations.toml) 和 `--variant focused`。窗口开头只放一次 [无例句的系统指令](no_examples.txt)，包括对下一秒的预测要求。每条 User 消息只有前视 RGB 和当帧车速，例如图像后紧接 `Speed: +002.87 m/s`。省略 `[focus].question` 即移除逐帧问题，不传空字符串。历史文字和动作回执仍按原接口写入。从已选权重续训使用 [continuation.toml](continuation.toml)，具体命令和结果见[联合续训](#从现有动作权重联合续训-h32)。从头训练 10 个 token 的配置仍可用以下命令。
+当前 h32 评估使用 [sampling.toml](sampling.toml)，运行命令见[单路径采样](#qwen-单路径采样)。输入沿用 [observations.toml](observations.toml) 和 `--variant focused`。窗口开头只放一次 [无例句的系统指令](no_examples.txt)，包括对下一秒的预测要求。每条 User 消息只有前视 RGB 和当帧车速，例如图像后紧接 `Speed: +002.87 m/s`。省略 `[focus].question` 即移除逐帧问题，不传空字符串。历史文字和动作回执仍按原接口写入。从已选权重续训使用 [continuation.toml](continuation.toml)，具体命令和结果见[联合续训](#从现有动作权重联合续训-h32)。从头训练 10 个 token 的配置仍可用以下命令。
 
 ```bash
 "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" --variant focused --demos "$DEMO" \
@@ -25,7 +25,7 @@
 
 `train.toml` 从 002 读取输入尺寸、窗口、原始提示词、裁剪阈值和 MLP 宽度，从 005 读取课程和道路。代码不会载入这两个配置里提及的数据集或旧权重。学生使用校验后的原生 Qwen3-VL-2B-Instruct。未指定 `warm_start` 时按相同种子随机初始化动作 MLP。指定后在生成前恢复已选权重。视觉、投影、语言模型、语言头全冻结，未安装 LoRA。没有额外学生模块。006 的特权专家仅提供同一仿真状态下的动作和训练期接管。
 
-`original` 原样使用 002 的英文提示词。`skill.txt` 是 `skill` 组的完整系统提示词。每个场景清空历史，至多保留 7 个已完成的周期，再加当前前视 RGB 和带符号车速。Qwen 贪心生成并处理固定数量的普通 token（默认 10，续训 32），屏蔽特殊和无效 ID。英语由提示词要求，未加英语词表约束。末个 token 的隐藏状态经 2048→1024→4 动作解码器得到方向、油门、制动和倒挡，前 3 维 tanh 后还原物理范围，倒挡按 logit 非负触发。不做接管外的指令修正。每次确认后将 CARLA 回执通过 4→256→2048 编码器与动作类型向量写入下一窗口。仿真器按 0.1 秒同步推进，推理期间暂停。
+`original` 原样使用 002 的英文提示词。`skill.txt` 是 `skill` 组的完整系统提示词。每个场景清空历史，至多保留 7 个已完成的周期，再加当前前视 RGB 和带符号车速。历史配置用贪心解码，`sampling.toml` 用 Qwen 官方参数采样。两者均生成并处理固定数量的普通 token（默认 10，续训 32），屏蔽特殊和无效 ID。英语由提示词要求，未加英语词表约束。末个 token 的隐藏状态经 2048→1024→4 动作解码器得到方向、油门、制动和倒挡，前 3 维 tanh 后还原物理范围，倒挡按 logit 非负触发。不做接管外的指令修正。每次确认后将 CARLA 回执通过 4→256→2048 编码器与动作类型向量写入下一窗口。仿真器按 0.1 秒同步推进，推理期间暂停。
 
 ## 训练与验收
 
@@ -708,3 +708,17 @@ PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
 
 - online-2 两次碰撞都发生在场景 88。`artifacts/test-online-2/88-stop-16.jsonl` 第 23 步净距 0.399 米、速度 7.963 m/s，学生仍请求油门 0.650、制动 0.001，同帧专家给油门 0、制动 0.084。另两条 16 米停车分别停在 4.30 和 6.70 米，一条末五步仍有两步车速超过 0.5 m/s。
 - 四组在专家录像的 292 个相邻帧对上全都原样重复上一帧的 32 个 token。动作模仿有改善，文字随状态更新的问题仍在。各阶段的闭环制动表现也不能单凭同帧 MAE 排序。
+
+## Qwen 单路径采样
+
+[sample_driving.py](sample_driving.py) 默认评估指定运行的 `online-1.pt`，使用 [sampling.toml](sampling.toml) 中的 `decoding = "qwen"`。恢复时核对该阶段的文件摘要及动作张量指纹。冻结所有权重，先在留出录像上生成新文字并回填专家动作，再在 Town03 自主驾驶并回填实际动作。对照来自同一阶段已归档的贪心结果。闭环各自重置，不能当作逐帧相同输入。
+
+从固定 Qwen3-VL-2B-Instruct 快照的 `generation_config.json` 读取温度 0.7、top-k 20、top-p 0.8、重复惩罚 1.0。按此顺序缩放和筛选 logits，每步抽一个 token。独立的 PyTorch 随机数生成器使用配置种子，回放与闭环按顺序共用该随机流。保留驾驶接口的特殊 token 屏蔽和固定 32 个生成位置，始终用 h32 预测动作。环境摘要记录实际采样参数。其他配置未指定 `decoding` 时保留贪心解码。
+
+在 Town03 渲染服务已启动且 `PORT` 为其 RPC 端口时运行以下命令。小样本验证改用源运行 `20261220T042444Z-9e27ec3-s42-joint32Check`，生成独立 ID 并追加 `--smoke`。
+
+```bash
+ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-sample32"
+PYTHONPATH="$PWD/src" "$PYTHON" experiments/101-frozen-driving/sample_driving.py "$ID" \
+    --source 20261220T042852Z-9e27ec3-s42-joint32 --stage online-1 --port "$PORT"
+```

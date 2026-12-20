@@ -84,6 +84,7 @@ class Schedule:
     deterministic_updates: bool = False
     decision_tokens: int = BUDGET
     warm_start: WarmStart | None = None
+    decoding: str = "greedy"
 
     def __post_init__(self) -> None:
         """Enforce the frozen encoder warmup and a final autonomous aggregation round."""
@@ -103,6 +104,8 @@ class Schedule:
             raise ValueError("Only decoder warmup must freeze the action encoder")
         if self.initial_logits is not None:
             validate_logits(self.initial_logits)
+        if self.decoding not in ("greedy", "qwen"):
+            raise ValueError("Decoding must be greedy or qwen")
         if self.actuation not in ("raw", "net"):
             raise ValueError("Actuation must be raw or net")
         if self.pair_weight is not None:

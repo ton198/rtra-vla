@@ -9,6 +9,13 @@ from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor
+from transformers import (
+    GenerationConfig,
+    LogitsProcessorList,
+    TemperatureLogitsWarper,
+    TopKLogitsWarper,
+    TopPLogitsWarper,
+)
 
 from rtra_vla.data.schema import Action
 from rtra_vla.data.tokenization import BUDGET
@@ -59,6 +66,44 @@ def _omit_text(
     return reduced, readouts[-1] - (len(readouts) - 1) * decision_tokens
 
 
+class QwenSampler:
+    """Draw one token per row using the frozen snapshot's sampling filters and a private RNG."""
+
+    def __init__(
+        self, config: GenerationConfig, device: torch.device, seed: int
+    ) -> None:
+        """Use the snapshot's single-path settings, leaving EOS and width to the camera."""
+        if (
+            not config.do_sample
+            or config.num_beams != 1
+            or config.repetition_penalty != 1.0
+        ):
+            raise ValueError(
+                "Expected single-path Qwen sampling without repetition penalty"
+            )
+        self.settings = {
+            "temperature": config.temperature,
+            "top_k": config.top_k,
+            "top_p": config.top_p,
+            "repetition_penalty": config.repetition_penalty,
+            "seed": seed,
+        }
+        self._generator = torch.Generator(device=device).manual_seed(seed)
+        self._filters = LogitsProcessorList(
+            [
+                TemperatureLogitsWarper(config.temperature),
+                TopKLogitsWarper(config.top_k),
+                TopPLogitsWarper(config.top_p),
+            ]
+        )
+
+    def __call__(self, logits: Tensor) -> Tensor:
+        """Sample int64 [B,1] from masked [B,V] logits on the generator's device."""
+        # These three filters operate only on scores, never on the prefix IDs.
+        scores = self._filters(None, logits.float())
+        return torch.multinomial(scores.softmax(-1), 1, generator=self._generator)
+
+
 @dataclass(frozen=True)
 class Camera:
     """A native camera and two MLPs. Optional actuation sees only their physical output."""
@@ -69,6 +114,7 @@ class Camera:
     actuator: Callable[[Action], Action] | None = None
     history_text: bool = True  # False is an inference-only control.
     decision_tokens: int = BUDGET
+    sampler: QwenSampler | None = None
 
     def __post_init__(self) -> None:
         """Reject active adapters or an unfrozen backbone before any caching."""
@@ -131,7 +177,9 @@ class Camera:
         last = batch.readouts[-1]
         if not self.history_text and len(batch.readouts) > 1:
             x, last = _omit_text(x, batch.readouts, self.decision_tokens)
-        ids, states = self.model.decode(x, [last], decision_tokens=self.decision_tokens)
+        ids, states = self.model.decode(
+            x, [last], self.sampler, decision_tokens=self.decision_tokens
+        )
         # Keep both action interfaces in fp32 even when the frozen LM runs in bf16.
         hidden = states[:, 0].float()
         actions = controls(self.model.head(hidden)).tolist()

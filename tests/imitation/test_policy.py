@@ -1,5 +1,6 @@
 """Check the actual Qwen causal path with tiny weights and in-memory camera frames."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -7,9 +8,9 @@ from PIL import Image
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("peft")
-from transformers import Qwen2VLImageProcessor
+from transformers import GenerationConfig, Qwen2VLImageProcessor
 
-from rtra_vla.imitation.policy import Camera, Driver
+from rtra_vla.imitation.policy import Camera, Driver, QwenSampler
 from rtra_vla.rl.online import greedy_readout
 from rtra_vla.sft.model import action_losses
 from rtra_vla.sft.windows import Collator
@@ -98,3 +99,40 @@ def test_batched_decisions() -> None:
             history.append(item)
     with pytest.raises(ValueError):
         camera.decide([[], streams[0]], obs)
+
+
+def test_snapshot_sampling() -> None:
+    """Validate filtering order, private RNG, masked tokens and h32 history replay."""
+    cfg = GenerationConfig(do_sample=True, temperature=0.7, top_k=20, top_p=0.8)
+    device = torch.device("cpu")
+    logits = torch.zeros(512, 24)
+    logits[:, 0] = -torch.inf
+    logits[:, 1:] = -torch.arange(23).float() / 20
+    original = logits.clone()
+    state = torch.random.get_rng_state()
+    sampled = QwenSampler(cfg, device, 42)(logits)
+    assert torch.equal(state, torch.random.get_rng_state())
+    assert torch.equal(original, logits)
+    assert sampled.shape == (512, 1) and sampled.dtype == torch.long
+    # Top-k excludes the last three, then top-p keeps the shortest prefix reaching 0.8.
+    probs = (logits[0, 1:21] / 0.7).softmax(-1)
+    count = int((probs.cumsum(0) < 0.8).sum()) + 1
+    assert set(sampled.flatten().tolist()) == set(range(1, count + 1))
+    assert torch.equal(sampled, QwenSampler(cfg, device, 42)(logits))
+    assert not torch.equal(sampled, QwenSampler(cfg, device, 43)(logits))
+    with pytest.raises(ValueError, match="single-path"):
+        QwenSampler(GenerationConfig(do_sample=False), device, 42)
+
+    camera = replace(camera_fixture(), decision_tokens=32)
+    stream = replace(camera, sampler=QwenSampler(cfg, device, 42))
+    first = stream.decide([[]], [observation(1)])[0]
+    greedy = camera.decide([[]], [observation(1)])[0]
+    assert not torch.equal(first.window.decisions, greedy.window.decisions)
+    first.window.actions[-1] = torch.tensor([0, 0.2, 0, 0])
+    second = stream.decide([[first]], [observation(2)])[0]
+    ids = second.window.decisions
+    assert ids.shape == (2, 32) and torch.equal(ids[0], first.window.decisions[0])
+    assert not torch.isin(ids, stream.model.forbidden.cpu()).any()
+    torch.testing.assert_close(
+        stream.replay([second])[0], stream.model.head(second.hidden)
+    )
