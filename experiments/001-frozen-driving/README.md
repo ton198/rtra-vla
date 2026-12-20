@@ -543,7 +543,7 @@ done
 
 - 11 次正式训练各 848 步，合计 9,328 次参数更新。各阶段的动作参数指纹、梯度、更新数与选模顺序均已核验。每次均使用原生主干 `89644892e4d85e24eaac8bacfd4f463576704203`，主干参数不参与优化。顺序为 320 步解码器、128 步联合、两轮各 200 步联合模仿。动作解码器即动作头。初始采集和后续标注都来自 CARLA。实际执行的控制会进入下一窗口，主干生成的文字没有专家文本监督。
 - 逐回合校验 Town03 四阶段的 528 个自主测试回合和同一批专家帧上的动作误差。选定的 132 个回合包含在这 528 个中。Town01 开测前全部完成选模，学生独立测试 264 个回合，6,583 步。专家另开 264 个回合，6,688 步。逐帧按真实回执重算标签，核对帧号、生成 token、零接管、控制和验收条件。
-- 重编号前的归档目录为 `$RTRA_HOME/runs/101-frozen-driving/<运行 ID>/`。以上原始实验共 59 个完成的运行，含本地单独进行的踏板回放。已逐个校验所有本地 `summary/SHA256SUMS`，并在本地核对 11 份 `checkpoints/student.pt` 与预选阶段哈希、9 个动作参数张量、提示和模型版本。完整训练日志、其他阶段权重、原始相机录像保留在对应运行端。额外回传了几段训练样例，以及上面两组的 Town01 场景 0 停车记录。
+- 归档目录为 `$RTRA_HOME/runs/001-frozen-driving/<运行 ID>/`。以上原始实验共 59 个完成的运行，含本地单独进行的踏板回放。已逐个校验所有本地 `summary/SHA256SUMS`，并在本地核对 11 份 `checkpoints/student.pt` 与预选阶段哈希、9 个动作参数张量、提示和模型版本。完整训练日志、其他阶段权重、原始相机录像保留在对应运行端。额外回传了几段训练样例，以及上面两组的 Town01 场景 0 停车记录。
 - 所有正式训练共用种子 42，且各阶段重复使用少量路段。训练道路的轨迹分化、不同模型的选模阶段和重新渲染都会影响排序。当前只检验低速直道与静止前车任务，没有路口、红绿灯、行人、变道或连续长路线的验收数据，也未测量实时控制频率。不能据此判断完整驾驶基准上的表现。
 - 后续建议保持相机和两侧动作接口不变，分别随机改变起速、停车距离和接近时刻，保留无前车对照，并留出未参与训练的速度与距离组合。预先约定最低行进与停车表现，允许所有阶段都不合格。新实验应另选未使用过的路线做最终复验。
 
@@ -567,7 +567,7 @@ done
 复现时在上述工作树中使用原生主干、已归档的预选权重和示范，分配新的运行 ID。
 
 ```bash
-PROBE="$RTRA_HOME/runs/101-frozen-driving/20261219T215607Z-f7fb408-s42-anticipate"
+PROBE="$RTRA_HOME/runs/001-frozen-driving/20261219T215607Z-f7fb408-s42-anticipate"
 NEW_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-anticipate"
 PYTHONPATH="$PWD/src" "$PYTHON" "$PROBE/artifacts/replay.py" "$NEW_ID"
 ```
@@ -595,7 +595,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" "$PROBE/artifacts/replay.py" "$NEW_ID"
 
 ```bash
 for PROBE_ID in 20261219T223006Z-1ce57a4-s42-noExamples 20261219T223209Z-16e0d9a-s42-actionFirst; do
-    PROBE="$RTRA_HOME/runs/101-frozen-driving/$PROBE_ID"
+    PROBE="$RTRA_HOME/runs/001-frozen-driving/$PROBE_ID"
     NEW_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-${PROBE_ID##*-}"
     PYTHONPATH="$PWD/src" "$PYTHON" "$PROBE/artifacts/replay.py" "$NEW_ID"
 done
@@ -892,7 +892,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
 - 16 米回合仅前进 5.36–6.97 米，均未达到 7 米最低要求。4 次首次制动高于油门都在第 11–12 步，13 米回合在第 11–16 步。下一步优先验证踏板切换时机是否随前车距离变化。
 - 同一初始权重在上一轮独立闭环通过 7/12，本轮复测 3/12，两次回放 MAE 均为 0.13475。闭环重置存在波动，单种子四条路不支持推断稳定提升。在线第二阶段的回放误差更低，闭环表现却下降，保留预先选中的 online-1。
 
-本地已验收 `$RTRA_HOME/runs/101-frozen-driving/20261220T081911Z-f110773-s42-decisionFit/summary/`。完整日志、仿真轨迹与检查点保留在清华服务器同一运行目录。
+本地已验收 `$RTRA_HOME/runs/001-frozen-driving/20261220T081911Z-f110773-s42-decisionFit/summary/`。完整日志、仿真轨迹与检查点保留在清华服务器同一运行目录。
 
 ### 决策提示评测网页和视频
 
@@ -904,7 +904,7 @@ PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
 
 ```sh
 id=20261220T081911Z-f110773-s42-decisionFit
-run="$RTRA_HOME/runs/101-frozen-driving/$id"
+run="$RTRA_HOME/runs/001-frozen-driving/$id"
 report="$RTRA_HOME/reports/$id"
 web=experiments/001-frozen-driving/dashboard
 mkdir -p "$report/source"

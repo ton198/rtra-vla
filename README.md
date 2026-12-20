@@ -12,7 +12,9 @@
 
 [001](experiments/001-frozen-driving/) 是一种训练方案。共享[模型定义](src/rtra_vla/vla/model.py)保留传入主干的梯度设置。[模仿学习入口](src/rtra_vla/imitation/experiment.py)冻结 Qwen，使用[训练模块](src/rtra_vla/imitation/training.py)更新动作解码器、回执编码器和动作类型向量。当前 h32 对照每步采样 32 个 token，使用最近 8 帧。复现时显式传入 `--variant focused --config experiments/001-frozen-driving/decision_training.toml`。命令行默认配置仍支持最初的 10 token 实验。
 
-[模型尺寸](configs/vla.toml)和[道路课程](configs/course.toml)均可独立读取。训练仍需指定 Qwen 官方快照、专家权重和 CARLA。续训还需要对应的示范和起始检查点。新运行按实验目录名写入 `$RTRA_HOME/runs/`。读取权重、示范和评测时，若新目录下没有该运行 ID，入口会查找原归档（`000-planner` 对应 `006-planner`，`001-frozen-driving` 对应 `101-frozen-driving`）。历史运行 ID 和校验文件保持不变。需要复现重编号前已移除的实验时，使用 Git 提交 `aa27a1c` 及其锁文件。
+[模型尺寸](configs/vla.toml)和[道路课程](configs/course.toml)均可独立读取。训练仍需指定 Qwen 官方快照、专家权重和 CARLA。续训还需要对应的示范和起始检查点。
+
+本地和清华服务器上的新旧运行统一存放在 `$RTRA_HOME/runs/000-planner/` 和 `$RTRA_HOME/runs/001-frozen-driving/`。迁移只更改实验目录名，运行 ID、权重和摘要校验值保持不变。历史命令与配置记录的是运行当时的路径。复现时用当前实验目录和原运行 ID 定位文件。需要复现重编号前已移除的实验时，使用 Git 提交 `aa27a1c` 及其锁文件。
 
 在 Linux x86_64 上运行训练和仿真相关测试：
 
