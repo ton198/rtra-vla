@@ -7,6 +7,7 @@ runner separately obtains training labels after each command is chosen.
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+import numpy as np
 import torch
 from torch import Tensor
 from transformers import (
@@ -43,10 +44,25 @@ class Decision:
     hidden: Tensor
     proposal: Action
     request: Action
+    omitted_replies: tuple[int, ...] = ()  # Local, zero-based past turns only.
+
+
+@dataclass(frozen=True)
+class HistoryDropout:
+    """Use a private stream to draw one shared set of prior turns per generation batch."""
+
+    probability: float
+    rng: np.random.Generator
+
+    def draw(self, past: int) -> tuple[int, ...]:
+        """Sample past answers independently without consuming the language sampler RNG."""
+        return tuple(
+            i for i, p in enumerate(self.rng.random(past)) if p < self.probability
+        )
 
 
 def _omit_text(
-    x: Inputs, readouts: list[int], decision_tokens: int
+    x: Inputs, readouts: list[int], decision_tokens: int, omitted: tuple[int, ...]
 ) -> tuple[Inputs, int]:
     """Drop only completed decision IDs after M-RoPE construction, keeping all receipts.
 
@@ -54,7 +70,8 @@ def _omit_text(
     The final frame still has the same K generation positions.
     """
     keep = list(range(x.embeddings.shape[1]))
-    for end in reversed(readouts[:-1]):
+    for turn in reversed(omitted):
+        end = readouts[turn]
         del keep[end + 1 - decision_tokens : end + 1]
     indices = torch.tensor(keep, device=x.embeddings.device)
     reduced = replace(
@@ -63,7 +80,7 @@ def _omit_text(
         positions=x.positions.index_select(-1, indices),
         images=x.images.index_select(1, indices),
     )
-    return reduced, readouts[-1] - (len(readouts) - 1) * decision_tokens
+    return reduced, readouts[-1] - len(omitted) * decision_tokens
 
 
 class QwenSampler:
@@ -116,11 +133,16 @@ class Camera:
     decision_tokens: int = BUDGET
     sampler: QwenSampler | None = None
     eos_ids: tuple[int, ...] = ()
+    dropout: HistoryDropout | None = None
 
     def __post_init__(self) -> None:
         """Reject active adapters or an unfrozen backbone before any caching."""
         if type(self.decision_tokens) is not int or self.decision_tokens < 1:
             raise ValueError("Need a positive number of decision tokens")
+        if self.dropout is not None and (self.eos_ids or not self.history_text):
+            raise ValueError(
+                "History dropout requires fixed-width full-history collection"
+            )
         if self.eos_ids and not self.history_text:
             raise ValueError("EOS inference requires full decision history")
         if self.frames < 2 or any(
@@ -210,8 +232,12 @@ class Camera:
         )
         x = self.model.prepare(batch, (layers[0], list(layers[1:])))
         last = batch.readouts[-1]
-        if not self.history_text and len(batch.readouts) > 1:
-            x, last = _omit_text(x, batch.readouts, self.decision_tokens)
+        past_count = len(batch.readouts) - 1
+        omitted = tuple(range(past_count)) if not self.history_text else ()
+        if self.dropout is not None:
+            omitted = self.dropout.draw(past_count)
+        if omitted:
+            x, last = _omit_text(x, batch.readouts, self.decision_tokens, omitted)
         ids, states = self.model.decode(
             x,
             [last],
@@ -234,6 +260,7 @@ class Camera:
                     hidden[i],
                     proposal,
                     self.actuator(proposal) if self.actuator is not None else proposal,
+                    omitted,
                 )
             )
         return result
@@ -259,6 +286,14 @@ class Camera:
         )
         x = self.model.prepare(batch, (layers[0], list(layers[1:])))
         device = x.embeddings.device
+        # Reproduce each recorded omission in mixed-length minibatches without
+        # moving receipt embeddings, visual features or native rotary positions.
+        for row, decision in enumerate(decisions):
+            for turn in decision.omitted_replies:
+                if not 0 <= turn < len(decision.window.images) - 1:
+                    raise ValueError("Can only omit earlier replies")
+                stop = batch.readouts[turn] + 1
+                batch.mask[row, stop - self.decision_tokens : stop] = False
         hidden = self.model.hidden(x, batch.mask.to(device))
         ends = torch.tensor(batch.readouts, device=device)[x.valid.sum(1) - 1]
         return self.model.head(

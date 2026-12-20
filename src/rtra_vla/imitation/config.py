@@ -3,6 +3,7 @@
 The original SFT data releases, adapter ranks, RL actor and optimizer are unused.
 """
 
+import math
 import re
 import tomllib
 from dataclasses import asdict, dataclass, replace
@@ -36,13 +37,18 @@ class Focus:
 
 @dataclass(frozen=True)
 class WarmStart:
-    """Pin the selected action weights to one completed student run."""
+    """Pin the selected student or a named stage of a completed run."""
 
     run_id: str
     sha256: str
+    stage: str | None = None
 
     def __post_init__(self) -> None:
         """Require a single run ID and an exact checksum before loading weights."""
+        if self.stage is not None and not re.fullmatch(
+            r"initial|decoder|joint|online-[1-9][0-9]*", self.stage
+        ):
+            raise ValueError("Invalid warm start stage")
         if not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_.-]*", self.run_id
         ) or not re.fullmatch(r"[0-9a-f]{64}", self.sha256):
@@ -56,6 +62,8 @@ def decision_prompt(text: str, width: int) -> str:
     if width == BUDGET:
         return text
     rule = f"Use exactly {BUDGET} English tokens."
+    if "Use exactly" not in text:
+        return text
     if text.count(rule) != 1:
         raise ValueError("Expected a unique length instruction")
     return text.replace(rule, f"Use exactly {width} English tokens.")
@@ -85,6 +93,9 @@ class Schedule:
     decision_tokens: int = BUDGET
     warm_start: WarmStart | None = None
     decoding: str = "greedy"
+    plain_speed: bool = False
+    history_dropout: float = 0.0
+    brake_weight: float = 1.0
 
     def __post_init__(self) -> None:
         """Enforce the frozen encoder warmup and a final autonomous aggregation round."""
@@ -104,6 +115,19 @@ class Schedule:
             raise ValueError("Only decoder warmup must freeze the action encoder")
         if self.initial_logits is not None:
             validate_logits(self.initial_logits)
+        if type(self.plain_speed) is not bool:
+            raise ValueError("Expected boolean plain_speed")
+        if (
+            type(self.history_dropout) not in (int, float)
+            or not 0 <= self.history_dropout < 1
+        ):
+            raise ValueError("History dropout must be in [0, 1)")
+        if (
+            type(self.brake_weight) not in (int, float)
+            or not math.isfinite(self.brake_weight)
+            or self.brake_weight < 1
+        ):
+            raise ValueError("Brake weight must be finite and at least one")
         if self.decoding not in ("greedy", "qwen"):
             raise ValueError("Decoding must be greedy or qwen")
         if self.actuation not in ("raw", "net"):
@@ -237,6 +261,7 @@ class Plan:
             "rank": self.sft.rank,
             "prompt": self.sft.prompt,
             "clip_norm": self.sft.clip_norm,
+            **({"speed_format": "plain"} if self.schedule.plain_speed else {}),
             **(
                 {"frame_question": self.frame_question}
                 if self.frame_question is not None

@@ -1,0 +1,15 @@
+# Adapt the last evaluated h32 action interfaces. Sampling and the CARLA course
+# come from sampling.toml. Mask past replies during collection only, then replay
+# the recorded omissions for joint fitting. Validation always has full history.
+base = "sampling.toml"
+plain_speed = true
+history_dropout = 0.2
+brake_weight = 2.0
+
+[focus]
+skill = "driving_decision.txt"
+
+[warm_start]
+run_id = "20261220T042852Z-9e27ec3-s42-joint32"
+stage = "online-1"
+sha256 = "ccd94a811eae7d383091cbf7ab87b0e0cb7e04800a8b7de8ac6985f4c8175d26"

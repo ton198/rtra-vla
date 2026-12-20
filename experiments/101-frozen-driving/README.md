@@ -853,3 +853,20 @@ done
 - 本轮仅验证同一检查点在种子 42 下的推理差异。结果支持为现有动作头保留历史文字，不足以推断使用无历史文字重新训练的效果。未更新权重或默认提示。
 
 本地 `$RTRA_HOME/reports/20261220T080122Z-2fdca01-s42-decision-without/` 的 `index.html` 可切换 304 帧匹配回放和两组独立闭环。用 `export.py`、`drives.py` 和 `view.py` 依次从各运行目录的 JSONL 生成两份 CSV 和页面（需无同名 CSV）。`phrases.py`、`pedals.py` 和 `check.py` 生成措辞、踏板及配置和回执核对结果。
+
+## h32 决策提示下的动作头联合适配
+
+[decision_training.toml](decision_training.toml) 从历史对照实际使用的 `20261220T042852Z-9e27ec3-s42-joint32/checkpoints/online-1.pt` 开始，校验文件 SHA-256、旧输入配置和动作权重指纹。原运行选中的是 online-2，本次显式指定 online-1。新建 AdamW，冻结 Qwen3-VL 主干，训练动作编码器、动作类型向量和动作解码器。采用 [driving_decision.txt](driving_decision.txt)、无前导零车速和 Qwen 单路径采样。每个观测生成 32 个普通 token，取最后一个 token 的隐状态一次预测四维动作。历史回执仅在后续步使用。仿真步长 0.1 秒与运行耗时无关。
+
+- 初次回放训练示范和两轮在线采集时，窗口内每条过去的回答独立以 20% 概率移除。同一生成批次共享抽取的历史位置，历史图像、车速、回执和位置编号全部保留。逐步日志的 `omitted_replies` 是当前窗口内从零开始的被移除回答下标，未出现表示无移除。拟合时用相同的可见性掩码重放已生成的 token，不再次抽签。
+- 行驶中专家制动样本（速度绝对值至少 0.05 m/s 且专家制动大于 0.05）按两倍相对权重有放回抽样。训练预算仍为 128、200、200 次更新，每批 8 帧。评估逐帧不加权，另记 `moving_brake` 的样本量和制动高于油门的次数。
+- 选模、留出回放和自主驾驶保留完整历史。各阶段选模或留出对照开始时另起种子 42 的采样流，留出回放后接同一阶段的自主驾驶。先通过训练路锁定选中阶段，再比较原始和更新后的检查点。注意检查通过停车时的实际执行踏板及异常减速。
+
+```bash
+ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD)-s42-decisionFit"
+PYTHONPATH="$PWD/src" "$PYTHON" scripts/imitate.py "$ID" --port "$PORT" \
+    --variant focused --demos 20261219T044544Z-ccaf657-s42-demo \
+    --config experiments/101-frozen-driving/decision_training.toml
+```
+
+先用独立后缀 `decisionFitCheck`、`--demos 20261219T044504Z-ccaf657-s42-demoCheck --smoke` 验证全流程。

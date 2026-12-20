@@ -25,7 +25,7 @@ from rtra_vla.sim.carla_world import CarlaWorld
 from rtra_vla.sim.interface import Observation
 
 from .policy import Camera, Decision, Driver
-from .training import Sample
+from .training import Sample, moving_brake
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,7 @@ def _trace(
                 "student": d.proposal,
                 "request": d.request,
                 "history": len(obs.images),
+                **({"omitted_replies": d.omitted_replies} if d.omitted_replies else {}),
             }
         )
         samples.append(Sample(path.stem, d, tuple(tick["teacher"])))
@@ -254,6 +255,13 @@ def compare(data: list[Sample]) -> dict:
         metrics["requested"] = action_metrics(
             requested, targets, [s.clip for s in data]
         )
+    braking = [s for s in data if moving_brake(s)]
+    metrics["moving_brake"] = {
+        "frames": len(braking),
+        "net_brake": sum(
+            s.decision.proposal[2] > s.decision.proposal[1] for s in braking
+        ),
+    }
     histories = [s.decision.window for s in data if len(s.decision.window.images) > 1]
     repeat = sum(torch.equal(w.decisions[-1], w.decisions[-2]) for w in histories)
     metrics.update(

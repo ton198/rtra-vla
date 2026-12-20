@@ -163,6 +163,7 @@ def action_state(camera: Camera, prompt: str) -> dict:
         "revision": REVISION,
         "prompt": prompt,
         "frame_question": camera.collate.frame_question,
+        "plain_speed": camera.collate.plain_speed,
         "decision_tokens": camera.decision_tokens,
         "frames": camera.frames,
         "size": camera.collate.size,
@@ -188,6 +189,8 @@ def restore(path: Path, checksum: str, camera: Camera, prompt: str) -> None:
     # Older runs had no per-frame question.
     if state.get("frame_question") != camera.collate.frame_question:
         raise ValueError(f"Frame question mismatch at {path}")
+    if state.get("plain_speed", False) != camera.collate.plain_speed:
+        raise ValueError(f"Speed format mismatch at {path}")
     if state["weights"].keys() != weights(camera.model).keys():
         raise ValueError("Action-only checkpoint required")
     camera.model.load_state_dict(state["weights"], strict=False)
@@ -226,6 +229,11 @@ def _gradient_norm(parameters: list[nn.Parameter]) -> Tensor:
     return torch.stack(norms).norm() if norms else parameters[0].new_zeros(())
 
 
+def moving_brake(sample: Sample) -> bool:
+    """Identify expert braking on a moving vehicle, excluding the stationary hold."""
+    return abs(sample.decision.window.speeds[-1]) >= 0.05 and sample.teacher[2] > 0.05
+
+
 def fit(
     camera: Camera,
     data: list[Sample],
@@ -235,6 +243,8 @@ def fit(
     checkpoint: Path,
     prompt: str,
     pairs: MatchedPairs | None = None,
+    *,
+    brake_weight: float = 1.0,
 ) -> dict:
     """Fit one stage. When supplied, pairs occupy half of each fixed-size minibatch."""
     if (
@@ -244,6 +254,12 @@ def fit(
         or clip_norm <= 0
     ):
         raise ValueError("Need fresh output, positive clipping and training examples")
+    probabilities = None
+    brake_draws = 0
+    if brake_weight != 1:
+        flags = np.array([moving_brake(s) for s in data])
+        weights_by_frame = np.where(flags, brake_weight, 1.0)
+        probabilities = weights_by_frame / weights_by_frame.sum()
     pair_count = pairs_per_batch(budget.batch) if pairs is not None else 0
     evaluation = (
         data if pairs is None else data + [other for _, other in pairs.examples]
@@ -275,7 +291,12 @@ def fit(
         multiplier = budget.multiplier(i)
         for group, peak in zip(optimizer.param_groups, peaks, strict=True):
             group["lr"] = peak * multiplier
-        indices = rng.integers(0, len(data), budget.batch - 2 * pair_count)
+        count = budget.batch - 2 * pair_count
+        if probabilities is None:
+            indices = rng.integers(0, len(data), count)
+        else:
+            indices = rng.choice(len(data), size=count, p=probabilities)
+            brake_draws += int(flags[indices].sum())
         batch = pairs.draw(pair_count, rng) if pairs is not None else []
         batch.extend(data[index] for index in indices)
         model.zero_grad(set_to_none=True)
@@ -328,6 +349,9 @@ def fit(
     means = torch.stack(trace).mean(0).tolist()
     return {
         "samples": len(evaluation),
+        "omitted_replies": sum(len(s.decision.omitted_replies) for s in evaluation),
+        "moving_brake_frames": sum(map(moving_brake, data)),
+        "weighted_brake_draws": brake_draws if probabilities is not None else None,
         "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
         "pairs_per_batch": pair_count,
         "mean_difference_mse": torch.stack(contrasts).mean().item()

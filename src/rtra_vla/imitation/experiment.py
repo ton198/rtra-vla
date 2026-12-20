@@ -32,7 +32,7 @@ from rtra_vla.sim.carla_world import CarlaWorld
 from .approaches import assess_approaches, paired_replay
 from .config import Plan
 from .episodes import Circuit, autonomous, collect, compare, replay_demonstrations
-from .policy import Camera, QwenSampler
+from .policy import Camera, HistoryDropout, QwenSampler
 from .training import (
     MatchedPairs,
     action_state,
@@ -88,7 +88,7 @@ def _paired_source(path: Path, plan: Plan, demonstrations: dict) -> dict:
 def initialize_student(camera: Camera, plan: Plan, runs: Path) -> dict:
     """Load a pinned student under its original input contract before the first decision.
 
-    Only instructions and decision width may change. A smoke test can use a
+    Instructions, speed formatting and decision width may change. A smoke test can use a
     shortened course, but a real run must match the original simulation split.
     The returned provenance identifies the two MLPs before any optimizer step.
     """
@@ -106,14 +106,18 @@ def initialize_student(camera: Camera, plan: Plan, runs: Path) -> dict:
         or "demonstrations" not in cfg
     ):
         raise ValueError(f"Need a completed student at {source}")
-    selected = metrics["selected"]
+    selected = start.stage or metrics["selected"]
+    if selected not in metrics["stages"]:
+        raise ValueError(f"Missing source stage {selected} at {source}")
     fit_info = metrics["stages"][selected]["fit"]
-    if metrics["sha256"] != start.sha256 or fit_info["sha256"] != start.sha256:
+    if fit_info["sha256"] != start.sha256 or (
+        start.stage is None and metrics["sha256"] != start.sha256
+    ):
         raise ValueError(f"Unpinned selection at {source}")
     if not plan.smoke and cfg["simulation"] != plan.simulation():
         raise ValueError("Training and validation roads must match the source")
     old = cfg["camera"]
-    mutable = {"prompt", "frame_question", "budget"}
+    mutable = {"prompt", "frame_question", "budget", "speed_format"}
     if {k: v for k, v in old.items() if k not in mutable} != {
         k: v for k, v in plan.camera().items() if k not in mutable
     }:
@@ -126,9 +130,11 @@ def initialize_student(camera: Camera, plan: Plan, runs: Path) -> dict:
             old["prompt"],
             *camera.collate.size,
             frame_question=old.get("frame_question"),
+            plain_speed=old.get("speed_format") == "plain",
         ),
     )
-    restore(source / "checkpoints/student.pt", start.sha256, original, old["prompt"])
+    filename = f"{start.stage}.pt" if start.stage is not None else "student.pt"
+    restore(source / "checkpoints" / filename, start.sha256, original, old["prompt"])
     before = fingerprint(camera.model)
     if before != fit_info["parameters"]:
         raise ValueError("Selected action parameters do not match the recorded stage")
@@ -144,11 +150,22 @@ def initialize_student(camera: Camera, plan: Plan, runs: Path) -> dict:
         "run_id": source.name,
         "git_sha": info["git_sha"],
         "selected": selected,
+        "source_selection": metrics["selected"],
         "sha256": start.sha256,
         "parameters": before,
         "camera": old,
         "optimizer": "fresh AdamW",
     }
+
+
+def _evaluation_camera(camera: Camera, seed: int) -> Camera:
+    """Restart sampling for each checkpoint comparison without advancing the training RNG."""
+    if camera.sampler is None:
+        return camera
+    sampler = QwenSampler(
+        camera.model.base.generation_config, camera.model.action_type.device, seed
+    )
+    return replace(camera, sampler=sampler)
 
 
 def _train(
@@ -169,8 +186,16 @@ def _train(
         initial = initialize_student(camera, plan, directory.parent)
         save(directory / "summary" / "initialization.json", initial)
         torch.save(action_state(camera, plan.sft.prompt), checkpoints / "initial.pt")
+    collector = camera
+    if cfg.history_dropout:
+        collector = replace(
+            camera,
+            dropout=HistoryDropout(
+                cfg.history_dropout, np.random.default_rng([cfg.seed, 0, 1])
+            ),
+        )
     data = replay_demonstrations(
-        camera, demos, "train", scenes, room.exercises, outputs / "teacher-train"
+        collector, demos, "train", scenes, room.exercises, outputs / "teacher-train"
     )
     stages = {}
     rng = np.random.default_rng(cfg.seed)
@@ -198,7 +223,7 @@ def _train(
         if probability is not None:
             results, samples = collect(
                 room,
-                camera,
+                collector,
                 scenes,
                 outputs / f"rollout-{name}",
                 probability=probability,
@@ -216,6 +241,7 @@ def _train(
                 checkpoints / f"{name}.pt",
                 plan.sft.prompt,
                 pairs,
+                brake_weight=cfg.brake_weight,
             )
         if (
             initial is not None
@@ -225,7 +251,7 @@ def _train(
             raise RuntimeError("Warm start changed before the first optimizer step")
         stage["selection"] = autonomous(
             room,
-            camera,
+            _evaluation_camera(camera, cfg.seed),
             scenes[: cfg.selection_roads],
             outputs / f"select-{name}",
             cfg.seed,
@@ -267,9 +293,10 @@ def _evaluate(
     for name, stage in metrics["stages"].items():
         path = directory / "checkpoints" / f"{name}.pt"
         restore(path, stage["fit"]["sha256"], camera, plan.sft.prompt)
+        evaluation = _evaluation_camera(camera, plan.schedule.seed)
         stage["matched"] = compare(
             replay_demonstrations(
-                camera,
+                evaluation,
                 demos,
                 "held_out",
                 scenes,
@@ -278,7 +305,7 @@ def _evaluate(
             )
         )
         stage["evaluation"] = autonomous(
-            room, camera, scenes, outputs / f"test-{name}", plan.schedule.seed
+            room, evaluation, scenes, outputs / f"test-{name}", plan.schedule.seed
         )
         results = stage["evaluation"]["results"]
         logger.info(
@@ -357,13 +384,14 @@ def load_camera(root: Path, plan: Plan) -> Camera:
     """Construct the frozen camera. Training restores a pinned student before generating data."""
     torch.manual_seed(plan.schedule.seed)
     model, collate = load_model(root / "models" / REVISION, plan.sft)
-    if plan.frame_question is not None:
+    if plan.frame_question is not None or plan.schedule.plain_speed:
         collate = Collator(
             collate.processor,
             plan.sft.prompt,
             plan.sft.width,
             plan.sft.height,
             frame_question=plan.frame_question,
+            plain_speed=plan.schedule.plain_speed,
         )
     if plan.schedule.initial_logits is not None:
         initialize_output(model, plan.schedule.initial_logits)
