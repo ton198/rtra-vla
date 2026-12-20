@@ -130,15 +130,10 @@ class Camera:
             raise ValueError("Need a frozen native backbone and at least two frames")
         self.model.eval()
 
-    def natural_response(self, prompt: str, max_tokens: int) -> "Camera":
-        """Switch a restored camera to an EOS-terminated inference prompt without changing weights."""
+    def with_prompt(self, prompt: str) -> "Camera":
+        """Replace only the system message, preserving the sampler and action readout."""
         if not prompt.strip():
             raise ValueError("Expected a nonempty driving prompt")
-        eos = self.model.base.generation_config.eos_token_id
-        if isinstance(eos, int):
-            eos = [eos]
-        if not eos or not set(eos).issubset(self.model.forbidden.tolist()):
-            raise ValueError("Expected reserved Qwen EOS IDs")
         return replace(
             self,
             collate=Collator(
@@ -147,9 +142,17 @@ class Camera:
                 *self.collate.size,
                 frame_question=self.collate.frame_question,
             ),
-            decision_tokens=max_tokens,
-            eos_ids=tuple(eos),
         )
+
+    def natural_response(self, prompt: str, max_tokens: int) -> "Camera":
+        """Switch a restored camera to an EOS-terminated inference prompt without changing weights."""
+        camera = self.with_prompt(prompt)
+        eos = self.model.base.generation_config.eos_token_id
+        if isinstance(eos, int):
+            eos = [eos]
+        if not eos or not set(eos).issubset(self.model.forbidden.tolist()):
+            raise ValueError("Expected reserved Qwen EOS IDs")
+        return replace(camera, decision_tokens=max_tokens, eos_ids=tuple(eos))
 
     def _encode(self, observations: list[Observation]) -> list[ImageTokens]:
         """Encode each new RGB once. Preserve Qwen's native visual and DeepStack tokens."""

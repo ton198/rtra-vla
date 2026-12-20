@@ -10,12 +10,14 @@ from PIL import Image
 torch = pytest.importorskip("torch")
 pytest.importorskip("peft")
 pytest.importorskip("carla")
-from transformers import AutoProcessor
+from transformers import AutoProcessor, GenerationConfig
 
 from rtra_vla.data.schema import home
 from rtra_vla.data.tokenization import REVISION, load_student
 from rtra_vla.imitation.config import Plan
+from rtra_vla.imitation.policy import Camera, QwenSampler
 from rtra_vla.sft.windows import Collator, Window
+from tests.qwen import tiny_model
 
 CONFIG = Path("experiments/101-frozen-driving/steady.toml")
 
@@ -145,3 +147,47 @@ def test_focus_framing(config: Path) -> None:
         ) in text
         assert torch.equal(batch.ids[0, end - 9 : end + 1], ids[i])
         assert batch.ids[0, end + 1] == collate.pad
+
+
+@pytest.mark.skipif(
+    not os.environ.get("RTRA_REAL_TOKENIZER"), reason="requires the pinned processor"
+)
+def test_prediction_first_h32() -> None:
+    """Check actual camera inputs and h32 output when replacing only the driving prompt."""
+    plan = Plan.load(CONFIG.with_name("sampling.toml"), "focused", False)
+    processor = AutoProcessor.from_pretrained(
+        home() / "models" / REVISION, local_files_only=True
+    )
+    model = tiny_model(rank=0)
+    config = GenerationConfig.from_pretrained(
+        home() / "models" / REVISION, local_files_only=True
+    )
+    control = Camera(
+        model,
+        Collator(processor, plan.sft.prompt, plan.sft.width, plan.sft.height),
+        plan.sft.frames,
+        decision_tokens=plan.schedule.decision_tokens,
+        sampler=QwenSampler(config, torch.device("cpu"), plan.schedule.seed),
+    )
+    text = CONFIG.with_name("prediction_first.txt").read_text().strip()
+    candidate = control.with_prompt(text)
+    assert candidate.sampler is control.sampler
+    assert candidate.model is control.model
+    assert candidate.frames == 8 and candidate.history_text
+    assert candidate.decision_tokens == 32 and not candidate.eos_ids
+    assert candidate.collate.frame_question is None
+    assert control.collate.prefix != candidate.collate.prefix
+    assert "next second" in text and "0.1 seconds" in text
+    assert "token" not in text.lower() and "Do not overthink" not in text
+    ids = torch.arange(64).reshape(2, 32)
+    image = Image.new("RGB", candidate.collate.size)
+    window = Window("drive", 0, [image, image], [4.0, 3.8], ids, torch.zeros(2, 4))
+    before = control.collate([window])
+    after = candidate.collate([window])
+    assert processor.tokenizer.decode(candidate.collate.prefix).count(text) == 1
+    assert torch.equal(
+        before.ids[:, len(control.collate.prefix) :],
+        after.ids[:, len(candidate.collate.prefix) :],
+    )
+    for step, end in enumerate(after.readouts):
+        assert torch.equal(after.ids[0, end - 31 : end + 1], ids[step])

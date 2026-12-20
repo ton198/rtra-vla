@@ -1,4 +1,4 @@
-"""Evaluate natural Qwen responses or reproduce fixed-width driving on a frozen stage.
+"""Evaluate prediction-first driving at h32 on a frozen Qwen stage.
 
 Replay one recording for prompt inspection or evaluate the full CARLA course.
 The original camera contract is verified before switching the prompt.
@@ -104,6 +104,7 @@ def evaluate(
     port: int | None,
     smoke: bool,
     clip: str | None,
+    prompt_file: str | None,
     max_tokens: int | None,
 ) -> None:
     """Check the source stage and RGB manifest before sampling one continuous seeded stream."""
@@ -121,13 +122,15 @@ def evaluate(
     if demonstration_source(demos, plan) != origin["demonstrations"]:
         raise ValueError("Source expert archive has changed")
     contract = plan.camera()
+    if prompt_file is not None:
+        contract["prompt"] = (experiment / prompt_file).read_text().strip()
     if max_tokens is not None:
-        contract["prompt"] = (experiment / "driving_prediction.txt").read_text().strip()
         contract["training_budget"] = contract.pop("budget")
         contract["max_tokens"] = max_tokens
         contract["termination"] = "eos"
         contract["readout"] = "last_content_token"
     settings = {
+        "prompt_file": prompt_file,
         "source": origin,
         "stage": stage,
         "stage_sha256": baseline["fit"]["sha256"],
@@ -155,6 +158,8 @@ def evaluate(
             raise ValueError("Mismatched source parameters")
         if max_tokens is not None:
             camera = camera.natural_response(contract["prompt"], max_tokens)
+        elif prompt_file is not None:
+            camera = camera.with_prompt(contract["prompt"])
         artifacts = directory / "artifacts"
         out = directory / "summary"
         if clip is not None:
@@ -205,7 +210,7 @@ def evaluate(
 
 
 def main() -> None:
-    """Use natural responses by default, retaining the old fixed-width control."""
+    """Keep the h32 prediction prompt by default and allow explicit historical controls."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id")
     parser.add_argument("--source", required=True)
@@ -218,18 +223,23 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--fixed",
-        action="store_true",
+        dest="prompt_file",
+        action="store_const",
+        const=None,
         help="Reproduce the original h32 prompt and decoder",
     )
     mode.add_argument(
-        "--max-tokens", type=int, default=512, help="Runaway generation guard per frame"
+        "--max-tokens",
+        type=int,
+        help="Use the historical natural response prompt and stop at EOS or this limit",
     )
+    parser.set_defaults(prompt_file="prediction_first.txt")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
-    if args.max_tokens < 1:
+    if args.max_tokens is not None and args.max_tokens < 1:
         parser.error("--max-tokens must be positive")
     evaluate(
         args.source,
@@ -238,7 +248,8 @@ def main() -> None:
         args.port,
         args.smoke,
         args.clip,
-        None if args.fixed else args.max_tokens,
+        "driving_prediction.txt" if args.max_tokens is not None else args.prompt_file,
+        args.max_tokens,
     )
 
 
